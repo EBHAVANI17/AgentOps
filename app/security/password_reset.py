@@ -55,8 +55,10 @@ def request_reset(username: str, *, ttl_minutes: int = DEFAULT_TTL_MINUTES) -> d
     expires = datetime.now(timezone.utc) + timedelta(minutes=minutes)
 
     engine = create_migrator_engine()
+    from app.db.session import set_owner_role
+
     with engine.begin() as conn:
-        conn.execute(sa.text("SET LOCAL ROLE agentops_db_owner"))
+        set_owner_role(conn)
         # Invalidate prior open tokens for this user.
         conn.execute(
             sa.text(
@@ -151,8 +153,10 @@ def confirm_reset(token: str, new_password: str) -> dict[str, Any]:
 
     hashed = hash_password(new_password)
     engine = create_migrator_engine()
+    from app.db.session import set_owner_role
+
     with engine.begin() as conn:
-        conn.execute(sa.text("SET LOCAL ROLE agentops_db_owner"))
+        set_owner_role(conn)
         updated = conn.execute(
             sa.text(
                 """

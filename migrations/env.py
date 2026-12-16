@@ -40,6 +40,20 @@ def run_migrations_online() -> None:
 
             # Alembic starts and owns the transaction.
             with context.begin_transaction():
+                # Ensure custom roles exist on managed Postgres (e.g. Neon) before assuming ownership.
+                connection.exec_driver_sql(
+                    "DO $$ BEGIN "
+                    "IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'agentops_runtime') THEN "
+                    "CREATE ROLE agentops_runtime NOLOGIN; "
+                    "END IF; "
+                    "IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'agentops_db_owner') THEN "
+                    "CREATE ROLE agentops_db_owner NOLOGIN; "
+                    "EXECUTE 'GRANT agentops_db_owner TO ' || quote_ident(current_user); "
+                    "END IF; "
+                    "GRANT ALL ON SCHEMA public TO agentops_db_owner; "
+                    "GRANT USAGE ON SCHEMA public TO agentops_runtime; "
+                    "END $$;"
+                )
                 # Assume object ownership inside that transaction.
                 connection.exec_driver_sql(
                     "SET LOCAL ROLE agentops_db_owner"

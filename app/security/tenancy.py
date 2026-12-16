@@ -93,8 +93,10 @@ def ensure_tenant(tenant_id: str, name: Optional[str] = None) -> str:
     tid = _valid_tenant(tenant_id)
     display = (name or tid).strip()[:200] or tid
     engine = create_migrator_engine()
+    from app.db.session import set_owner_role
+
     with engine.begin() as conn:
-        conn.execute(sa.text("SET LOCAL ROLE agentops_db_owner"))
+        set_owner_role(conn)
         conn.execute(
             sa.text(
                 """
@@ -128,8 +130,10 @@ def upsert_console_user(
         raise ValueError("password_hash must be an scrypt$... digest")
 
     engine = create_migrator_engine()
+    from app.db.session import set_owner_role
+
     with engine.begin() as conn:
-        conn.execute(sa.text("SET LOCAL ROLE agentops_db_owner"))
+        set_owner_role(conn)
         row = conn.execute(
             sa.text(
                 """

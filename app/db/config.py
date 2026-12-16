@@ -68,8 +68,16 @@ def create_database_engine() -> Engine:
         echo=False,
     )
 
-def build_migration_database_url() -> URL | str:
+def build_migration_database_url() -> URL:
     """Build a connection URL for the dedicated Alembic identity (prefers unpooled Neon URL)."""
+    unpooled = os.getenv("DATABASE_URL_UNPOOLED", "").strip()
+    direct = os.getenv("DATABASE_URL", "").strip()
+    if not os.getenv("AGENTOPS_DB_HOST", "").strip():
+        if unpooled:
+            return _normalize_db_url(unpooled)
+        if direct:
+            return _normalize_db_url(direct)
+
     username = os.getenv("AGENTOPS_DB_MIGRATOR_USER")
     password = os.getenv("AGENTOPS_DB_MIGRATOR_PASSWORD")
 
@@ -83,10 +91,8 @@ def build_migration_database_url() -> URL | str:
             database=os.getenv("AGENTOPS_DB_NAME", "agentops"),
         )
 
-    unpooled = os.getenv("DATABASE_URL_UNPOOLED", "").strip()
     if unpooled:
         return _normalize_db_url(unpooled)
-    direct = os.getenv("DATABASE_URL", "").strip()
     if direct:
         return _normalize_db_url(direct)
 

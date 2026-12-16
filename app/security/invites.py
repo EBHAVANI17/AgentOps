@@ -237,8 +237,10 @@ def accept_invite(token: str, username: str, password: str) -> dict[str, Any]:
     # Create user via existing bootstrap path, then mark invite accepted as owner.
     op = upsert_console_user(name, hashed, tenant_id=tenant_id, role=role)
     engine = create_migrator_engine()
+    from app.db.session import set_owner_role
+
     with engine.begin() as conn:
-        conn.execute(sa.text("SET LOCAL ROLE agentops_db_owner"))
+        set_owner_role(conn)
         updated = conn.execute(
             sa.text(
                 """

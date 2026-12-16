@@ -115,19 +115,32 @@ def create_admin_session_factory(engine: Engine | None = None) -> sessionmaker[S
     )
 
 
+_OWNER_ROLE_SQL = (
+    "DO $$ BEGIN "
+    "IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'agentops_db_owner') THEN "
+    "EXECUTE 'SET LOCAL ROLE agentops_db_owner'; "
+    "END IF; END $$;"
+)
+
+
+def set_owner_role(conn: Any) -> None:
+    """Switch to agentops_db_owner when present (no-op on Neon/managed Postgres)."""
+    conn.execute(text(_OWNER_ROLE_SQL))
+
+
 @contextmanager
 def admin_session(
     session_factory: sessionmaker[Session] | None = None,
 ) -> Iterator[Session]:
     """
     Context manager providing an administrative database session.
-    Assumes the agentops_db_owner role to perform trusted provisioning.
+    Assumes the agentops_db_owner role (when present) to perform trusted provisioning.
     """
     factory = session_factory if session_factory is not None else create_admin_session_factory()
     session = factory()
     try:
         with session.begin():
-            session.execute(text("SET LOCAL ROLE agentops_db_owner"))
+            set_owner_role(session)
             yield session
     finally:
         session.close()

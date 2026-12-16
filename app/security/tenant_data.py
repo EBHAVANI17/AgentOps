@@ -33,8 +33,10 @@ def _owner_tx() -> Iterator[Any]:
     from app.db.config import create_migrator_engine
 
     engine = create_migrator_engine()
+    from app.db.session import set_owner_role
+
     with engine.begin() as conn:
-        conn.execute(sa.text("SET LOCAL ROLE agentops_db_owner"))
+        set_owner_role(conn)
         yield conn
 
 

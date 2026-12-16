@@ -23,9 +23,11 @@ def _owner_tx():
 
     @contextmanager
     def _cm():
+        from app.db.session import set_owner_role
+
         engine = create_migrator_engine()
         with engine.begin() as conn:
-            conn.execute(sa.text("SET LOCAL ROLE agentops_db_owner"))
+            set_owner_role(conn)
             yield conn
 
     return _cm()

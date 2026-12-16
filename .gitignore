@@ -7,3 +7,5 @@ backups/
 data/
 sdk-ts/node_modules/
 sdk-ts/dist/
+.neon
+node_modules/

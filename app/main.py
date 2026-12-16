@@ -561,6 +561,14 @@ def event_relay_health() -> dict[str, Any]:
     }
 
 
+@app.get("/api/v1/neon/status", tags=["System"], summary="Verify all wired Neon services")
+def neon_status() -> dict[str, Any]:
+    """Live connectivity and configuration check for Neon Postgres, Auth, AI Gateway, Functions, and Realtime."""
+    from app.neon_services import neon_services_status
+
+    return neon_services_status()
+
+
 @app.post("/api/v1/billing/webhooks/stripe", tags=["Billing"], summary="Stripe webhook receiver")
 async def stripe_webhook(request: Request) -> dict[str, Any]:
     from app.billing import stripe_api

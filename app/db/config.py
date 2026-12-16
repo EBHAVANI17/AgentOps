@@ -69,40 +69,51 @@ def create_database_engine() -> Engine:
         echo=False,
     )
 
-def build_migration_database_url() -> URL:
-    """Build a connection URL for the dedicated Alembic identity."""
+def build_migration_database_url() -> URL | str:
+    """Build a connection URL for the dedicated Alembic identity (prefers unpooled Neon URL)."""
     username = os.getenv("AGENTOPS_DB_MIGRATOR_USER")
     password = os.getenv("AGENTOPS_DB_MIGRATOR_PASSWORD")
 
-    if not username or not password:
-        raise RuntimeError(
-            "Migration database credentials are not configured."
+    if username and password:
+        return URL.create(
+            drivername="postgresql+psycopg",
+            username=username,
+            password=password,
+            host=os.getenv("AGENTOPS_DB_HOST", "127.0.0.1"),
+            port=int(os.getenv("AGENTOPS_DB_PORT", "5433")),
+            database=os.getenv("AGENTOPS_DB_NAME", "agentops"),
         )
 
-    return URL.create(
-        drivername="postgresql+psycopg",
-        username=username,
-        password=password,
-        host=os.getenv("AGENTOPS_DB_HOST", "127.0.0.1"),
-        port=int(os.getenv("AGENTOPS_DB_PORT", "5433")),
-        database=os.getenv("AGENTOPS_DB_NAME", "agentops"),
+    unpooled = os.getenv("DATABASE_URL_UNPOOLED", "").strip()
+    if unpooled:
+        return _normalize_db_url(unpooled)
+    direct = os.getenv("DATABASE_URL", "").strip()
+    if direct:
+        return _normalize_db_url(direct)
+
+    raise RuntimeError(
+        "Migration database credentials are not configured."
     )
 
-def build_runtime_database_url() -> URL:
+def build_runtime_database_url() -> URL | str:
     username = os.getenv("AGENTOPS_DB_RUNTIME_USER", "agentops_runtime")
     password = os.getenv("AGENTOPS_DB_RUNTIME_PASSWORD")
 
-    if not password:
-        raise RuntimeError("Runtime database credentials are not configured.")
+    if password:
+        return URL.create(
+            drivername="postgresql+psycopg",
+            username=username,
+            password=password,
+            host=os.getenv("AGENTOPS_DB_HOST", "127.0.0.1"),
+            port=int(os.getenv("AGENTOPS_DB_PORT", "5433")),
+            database=os.getenv("AGENTOPS_DB_NAME", "agentops"),
+        )
 
-    return URL.create(
-        drivername="postgresql+psycopg",
-        username=username,
-        password=password,
-        host=os.getenv("AGENTOPS_DB_HOST", "127.0.0.1"),
-        port=int(os.getenv("AGENTOPS_DB_PORT", "5433")),
-        database=os.getenv("AGENTOPS_DB_NAME", "agentops"),
-    )
+    direct = os.getenv("DATABASE_URL", "").strip()
+    if direct:
+        return _normalize_db_url(direct)
+
+    raise RuntimeError("Runtime database credentials are not configured.")
 
 
 def create_runtime_engine() -> Engine:

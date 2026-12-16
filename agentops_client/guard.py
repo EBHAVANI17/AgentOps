@@ -1,0 +1,459 @@
+"""
+AgentOps Guard: ask AgentOps before an agent acts.
+
+    from agentops_client import Guard
+
+    guard = Guard.from_env(agent_id="ops-bot")      # AGENTOPS_URL, AGENTOPS_API_KEY
+
+    @guard.protect(action="k8s:restart", resource="svc://{name}", risk="high")
+    def restart_service(name: str) -> str:
+        ...
+
+Every call to restart_service now:
+  1. sends the action, resource and (scrubbed) arguments to AgentOps,
+  2. runs only if AgentOps allows it; with risk="high" it waits until two reviewers
+     approve it in the dashboard (or one rejects it),
+  3. reports the outcome back, so the audit trail shows what really happened.
+
+A blocked call raises ActionBlocked. If AgentOps cannot be reached the call is
+blocked too (fail closed), unless you create the guard with fail_open=True.
+
+Works with plain functions and async functions. For agent frameworks, see
+agentops_client.integrations; for MCP tools, see agentops_client.mcp_gateway.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import functools
+import inspect
+import json
+import logging
+import os
+import time
+from dataclasses import dataclass, field
+from typing import Any, Callable, Iterator, Literal, Optional, TypeVar, Union
+
+from agentops_client.client import HttpxTransport, Transport
+
+__all__ = [
+    "Guard",
+    "GuardDecision",
+    "GuardError",
+    "ActionBlocked",
+    "ApprovalTimeout",
+    "GuardUnavailable",
+]
+
+_log = logging.getLogger("agentops.guard")
+
+Risk = Literal["low", "normal", "high"]
+F = TypeVar("F", bound=Callable[..., Any])
+MAX_PAYLOAD = 2000
+
+ALLOW = "allow"
+DENY = "deny"
+PENDING = "pending"
+EXPIRED = "expired"
+UNVERIFIED = "allow-unverified"  # fail_open and AgentOps unreachable
+
+
+class GuardError(Exception):
+    """Base class for guard errors."""
+
+
+class GuardUnavailable(GuardError):
+    """AgentOps could not be reached or answered with an error."""
+
+    def __init__(self, message: str, *, status_code: Optional[int] = None, body: Any = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.body = body
+
+
+@dataclass(frozen=True)
+class GuardDecision:
+    decision_id: Optional[str]
+    status: str
+    reason: str = ""
+    action: str = ""
+    approval_id: Optional[str] = None
+    approvers: tuple[str, ...] = ()
+    trace_id: Optional[str] = None
+    raw: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
+
+    @property
+    def allowed(self) -> bool:
+        return self.status in (ALLOW, UNVERIFIED)
+
+    @property
+    def pending(self) -> bool:
+        return self.status == PENDING
+
+    @classmethod
+    def from_body(cls, body: dict[str, Any]) -> "GuardDecision":
+        return cls(
+            decision_id=body.get("decision_id"),
+            status=str(body.get("status", DENY)),
+            reason=str(body.get("reason") or ""),
+            action=str(body.get("action") or ""),
+            approval_id=body.get("approval_id"),
+            approvers=tuple(body.get("approvers") or ()),
+            trace_id=body.get("trace_id"),
+            raw=dict(body),
+        )
+
+
+class ActionBlocked(GuardError):
+    """AgentOps denied the action, a reviewer rejected it, or the approval expired."""
+
+    def __init__(self, decision: GuardDecision) -> None:
+        label = {DENY: "blocked", EXPIRED: "not approved in time"}.get(decision.status, decision.status)
+        super().__init__(f"AgentOps {label}: {decision.action} - {decision.reason}".rstrip(" -"))
+        self.decision = decision
+
+
+class ApprovalTimeout(ActionBlocked):
+    """Stopped waiting for reviewers. The request stays in the inbox until it expires."""
+
+
+def _trace_headers(headers: dict[str, str]) -> None:
+    """
+    If the agent uses OpenTelemetry, pass its current trace along (W3C traceparent), so the
+    AgentOps check shows up inside the agent's own trace. Only trace ids are sent, never
+    baggage. Without opentelemetry installed this does nothing.
+    """
+    try:
+        from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
+    except ImportError:
+        return
+    try:
+        TraceContextTextMapPropagator().inject(headers)
+    except Exception:  # tracing must never block a check
+        pass
+
+
+def _describe(value: Any) -> str:
+    try:
+        text = json.dumps(value, default=str, ensure_ascii=False, sort_keys=True)
+    except (TypeError, ValueError):
+        text = repr(value)
+    return text if len(text) <= MAX_PAYLOAD else text[: MAX_PAYLOAD - 14] + "...[truncated]"
+
+
+def _bound_arguments(fn: Callable[..., Any], args: tuple, kwargs: dict) -> dict[str, Any]:
+    try:
+        bound = inspect.signature(fn).bind_partial(*args, **kwargs)
+        bound.apply_defaults()
+        data = dict(bound.arguments)
+    except (TypeError, ValueError):
+        data = {"args": list(args), **kwargs}
+    data.pop("self", None)
+    data.pop("cls", None)
+    return data
+
+
+def _resolve(spec: Union[str, Callable[..., str], None], arguments: dict[str, Any], default: str) -> str:
+    if spec is None:
+        return default
+    if callable(spec):
+        return str(spec(**arguments))
+    try:
+        return spec.format(**arguments)
+    except (KeyError, IndexError, ValueError):
+        return spec
+
+
+class Guard:
+    """Client for the AgentOps guard API."""
+
+    def __init__(
+        self,
+        base_url: str,
+        api_key: str,
+        *,
+        agent_id: str,
+        transport: Optional[Transport] = None,
+        source: str = "sdk",
+        target_region: Optional[str] = None,
+        approval_timeout: float = 300.0,
+        poll_interval: float = 2.0,
+        fail_open: bool = False,
+        timeout_seconds: float = 15.0,
+    ) -> None:
+        if not api_key:
+            raise ValueError("An AgentOps API key is required (create one with scripts/create_api_key.py).")
+        self._transport = transport or HttpxTransport(base_url, timeout_seconds=timeout_seconds)
+        self._api_key = api_key
+        self.agent_id = agent_id
+        self.source = source
+        self.target_region = target_region
+        self.approval_timeout = approval_timeout
+        self.poll_interval = poll_interval
+        self.fail_open = fail_open
+
+    @classmethod
+    def from_env(cls, *, agent_id: Optional[str] = None, **kwargs: Any) -> "Guard":
+        """Build from AGENTOPS_URL, AGENTOPS_API_KEY and (optionally) AGENTOPS_AGENT_ID."""
+        return cls(
+            os.getenv("AGENTOPS_URL", "http://127.0.0.1:8010"),
+            os.getenv("AGENTOPS_API_KEY", ""),
+            agent_id=agent_id or os.getenv("AGENTOPS_AGENT_ID", "agent"),
+            **kwargs,
+        )
+
+    def with_source(self, source: str) -> "Guard":
+        """Same guard, labelled with another source (e.g. 'langchain') in the dashboard."""
+        clone = object.__new__(Guard)
+        clone.__dict__.update(self.__dict__)
+        clone.source = source
+        return clone
+
+    def with_agent(self, agent_id: str) -> "Guard":
+        """Same guard, acting for another agent or signed-in user (used by the remote MCP gateway)."""
+        clone = self.with_source(self.source)
+        clone.agent_id = agent_id
+        return clone
+
+    # ------------------------------------------------------------------
+    # HTTP
+    # ------------------------------------------------------------------
+    def _call(self, method: str, path: str, body: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+        headers = {"Authorization": f"Bearer {self._api_key}", "Content-Type": "application/json"}
+        _trace_headers(headers)
+        try:
+            resp = self._transport.request(method, path, json=body, headers=headers)
+        except Exception as exc:  # network errors, timeouts
+            raise GuardUnavailable(f"AgentOps is unreachable: {exc.__class__.__name__}: {exc}") from exc
+        if not 200 <= resp.status_code < 300:
+            detail = resp.body.get("detail") if isinstance(resp.body, dict) else resp.body
+            raise GuardUnavailable(
+                f"AgentOps answered HTTP {resp.status_code}: {detail}", status_code=resp.status_code, body=resp.body
+            )
+        if not isinstance(resp.body, dict):
+            raise GuardUnavailable("AgentOps sent an unexpected response.", status_code=resp.status_code, body=resp.body)
+        return resp.body
+
+    # ------------------------------------------------------------------
+    # Core API
+    # ------------------------------------------------------------------
+    def check(
+        self,
+        action: str,
+        resource: str = "",
+        payload: Any = "",
+        *,
+        risk: Risk = "normal",
+        estimated_tokens: int = 500,
+        target_region: Optional[str] = None,
+    ) -> GuardDecision:
+        """Ask once. Returns allow, deny or pending; does not wait."""
+        text = payload if isinstance(payload, str) else _describe(payload)
+        body = {
+            "agent_id": self.agent_id,
+            "action": action,
+            "resource": resource[:200],
+            "payload": text[:MAX_PAYLOAD],
+            "risk": risk,
+            "estimated_tokens": estimated_tokens,
+            "source": self.source,
+        }
+        region = target_region or self.target_region
+        if region:
+            body["target_region"] = region
+        try:
+            return GuardDecision.from_body(self._call("POST", "/api/v1/guard/check", body))
+        except GuardUnavailable as exc:
+            if not self.fail_open or exc.status_code in (400, 401, 403, 422):
+                raise
+            _log.warning("AgentOps unavailable, continuing without governance (fail_open): %s", exc)
+            return GuardDecision(None, UNVERIFIED, str(exc), action=action)
+
+    def get(self, decision_id: str) -> GuardDecision:
+        return GuardDecision.from_body(self._call("GET", f"/api/v1/guard/decisions/{decision_id}"))
+
+    def wait_for_approval(self, decision: GuardDecision, timeout: Optional[float] = None) -> GuardDecision:
+        """Poll a pending decision until reviewers decide or the timeout passes."""
+        deadline = time.monotonic() + (self.approval_timeout if timeout is None else timeout)
+        while decision.pending and decision.decision_id:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ApprovalTimeout(
+                    GuardDecision(
+                        decision.decision_id,
+                        PENDING,
+                        f"Still waiting for approval {decision.approval_id} after "
+                        f"{self.approval_timeout if timeout is None else timeout:.0f}s.",
+                        action=decision.action,
+                        approval_id=decision.approval_id,
+                        raw=decision.raw,
+                    )
+                )
+            time.sleep(min(self.poll_interval, max(remaining, 0.01)))
+            decision = self.get(decision.decision_id)
+        return decision
+
+    def authorize(
+        self,
+        action: str,
+        resource: str = "",
+        payload: Any = "",
+        *,
+        risk: Risk = "normal",
+        estimated_tokens: int = 500,
+        approval_timeout: Optional[float] = None,
+    ) -> GuardDecision:
+        """Check, wait for approval if needed, and raise ActionBlocked unless allowed."""
+        decision = self.check(action, resource, payload, risk=risk, estimated_tokens=estimated_tokens)
+        if decision.pending:
+            decision = self.wait_for_approval(decision, approval_timeout)
+        if not decision.allowed:
+            raise ActionBlocked(decision)
+        return decision
+
+    def report(
+        self,
+        decision: GuardDecision,
+        *,
+        ok: bool,
+        output: Any = "",
+        error: Any = "",
+        duration_ms: Optional[float] = None,
+    ) -> None:
+        """Tell AgentOps how an allowed action went. Never raises: the action already ran."""
+        if not decision.decision_id or decision.status != ALLOW:
+            return
+        body = {
+            "status": "succeeded" if ok else "failed",
+            "output": output if isinstance(output, str) else _describe(output),
+            "error": error if isinstance(error, str) else _describe(error),
+        }
+        body["output"] = body["output"][:20_000]
+        body["error"] = body["error"][:20_000]
+        if duration_ms is not None:
+            body["duration_ms"] = round(max(duration_ms, 0.0), 3)
+        try:
+            self._call("POST", f"/api/v1/guard/decisions/{decision.decision_id}/result", body)
+        except GuardUnavailable as exc:
+            _log.warning("Could not report result for %s: %s", decision.decision_id, exc)
+
+    def record_block(
+        self,
+        action: str,
+        resource: str = "",
+        payload: Any = "",
+        *,
+        reason: str,
+        blocked_by: str,
+        findings: Optional[list[str]] = None,
+    ) -> Optional[GuardDecision]:
+        """Put something this client refused on its own into the audit trail. Never raises."""
+        text = payload if isinstance(payload, str) else _describe(payload)
+        body = {
+            "agent_id": self.agent_id,
+            "action": action,
+            "resource": resource[:200],
+            "payload": text[:MAX_PAYLOAD],
+            "reason": reason[:500],
+            "blocked_by": blocked_by,
+            "findings": [str(f)[:80] for f in (findings or [])][:20],
+            "source": self.source,
+        }
+        try:
+            return GuardDecision.from_body(self._call("POST", "/api/v1/guard/blocked", body))
+        except GuardUnavailable as exc:
+            _log.warning("Could not record a block of %s: %s", action, exc)
+            return None
+
+    # ------------------------------------------------------------------
+    # Ways to wrap code
+    # ------------------------------------------------------------------
+    @contextlib.contextmanager
+    def action(
+        self,
+        action: str,
+        resource: str = "",
+        payload: Any = "",
+        *,
+        risk: Risk = "normal",
+        estimated_tokens: int = 500,
+    ) -> Iterator[GuardDecision]:
+        """`with guard.action("db:migrate", "postgres://prod"):` runs the block only if allowed."""
+        decision = self.authorize(action, resource, payload, risk=risk, estimated_tokens=estimated_tokens)
+        started = time.perf_counter()
+        try:
+            yield decision
+        except BaseException as exc:
+            self.report(decision, ok=False, error=f"{exc.__class__.__name__}: {exc}",
+                        duration_ms=(time.perf_counter() - started) * 1000)
+            raise
+        self.report(decision, ok=True, duration_ms=(time.perf_counter() - started) * 1000)
+
+    def protect(
+        self,
+        action: Optional[str] = None,
+        resource: Union[str, Callable[..., str], None] = None,
+        *,
+        risk: Risk = "normal",
+        estimated_tokens: int = 500,
+        payload: Optional[Callable[..., Any]] = None,
+    ) -> Callable[[F], F]:
+        """
+        Decorator. `action` defaults to "tool:<function name>". `resource` may be a format
+        string using the function's arguments ("svc://{name}") or a callable taking them.
+        `payload` may be a callable returning what to send instead of all arguments
+        (useful to leave out large or private values).
+        """
+
+        def decorate(fn: F) -> F:
+            act = action or f"tool:{fn.__name__}"
+
+            def prepare(args: tuple, kwargs: dict) -> tuple[str, Any]:
+                arguments = _bound_arguments(fn, args, kwargs)
+                res = _resolve(resource, arguments, f"fn://{fn.__module__}.{fn.__qualname__}")
+                body = payload(**arguments) if payload else arguments
+                return res, body
+
+            if inspect.iscoroutinefunction(fn):
+
+                @functools.wraps(fn)
+                async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
+                    res, body = prepare(args, kwargs)
+                    decision = await asyncio.to_thread(
+                        self.authorize, act, res, body, risk=risk, estimated_tokens=estimated_tokens
+                    )
+                    started = time.perf_counter()
+                    try:
+                        result = await fn(*args, **kwargs)
+                    except BaseException as exc:
+                        await asyncio.to_thread(
+                            self.report, decision, ok=False, error=f"{exc.__class__.__name__}: {exc}",
+                            duration_ms=(time.perf_counter() - started) * 1000,
+                        )
+                        raise
+                    await asyncio.to_thread(
+                        self.report, decision, ok=True, output=result,
+                        duration_ms=(time.perf_counter() - started) * 1000,
+                    )
+                    return result
+
+                return async_wrapper  # type: ignore[return-value]
+
+            @functools.wraps(fn)
+            def wrapper(*args: Any, **kwargs: Any) -> Any:
+                res, body = prepare(args, kwargs)
+                decision = self.authorize(act, res, body, risk=risk, estimated_tokens=estimated_tokens)
+                started = time.perf_counter()
+                try:
+                    result = fn(*args, **kwargs)
+                except BaseException as exc:
+                    self.report(decision, ok=False, error=f"{exc.__class__.__name__}: {exc}",
+                                duration_ms=(time.perf_counter() - started) * 1000)
+                    raise
+                self.report(decision, ok=True, output=result, duration_ms=(time.perf_counter() - started) * 1000)
+                return result
+
+            return wrapper  # type: ignore[return-value]
+
+        return decorate

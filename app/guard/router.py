@@ -1,0 +1,668 @@
+"""
+Guard API: the endpoint every client of AgentOps talks to.
+
+An agent (through the Python SDK, a framework plug-in or the MCP gateway) asks before it
+acts:  POST /api/v1/guard/check  {agent_id, action, resource, payload, risk}
+
+AgentOps runs the governance pipeline (scrubber, policy, approval quorum, sandbox
+profile, quota, model routing, audit) and answers allow, deny or pending. A pending
+decision shows up in the dashboard's approval inbox; the agent polls
+GET /api/v1/guard/decisions/{id} until two reviewers sign (allow) or one rejects (deny).
+After running the action the agent reports the outcome with POST .../result, so the
+audit trail covers what actually happened, not just what was allowed.
+
+Clients that stop something on their own (the MCP gateway refusing a poisoned or changed
+tool) record it with POST /api/v1/guard/blocked. That endpoint can only add denials, so it
+cannot be used to make anything look allowed.
+
+Server-side policy (cannot be weakened by the client):
+  AGENTOPS_GUARD_DENY              comma list of action prefixes that are always denied
+  AGENTOPS_GUARD_REQUIRE_APPROVAL  comma list of action prefixes that always need approval
+                                   (default "critical:"); a client may ask for more, never less
+  AGENTOPS_GUARD_ALLOWED_REGIONS   regions actions may run in (default us-east-1,eu-central-1)
+Tenant and roles come from the API key (see app/guard/api_keys.py).
+"""
+
+from __future__ import annotations
+
+import os
+import time
+import uuid
+from datetime import datetime, timezone
+from typing import Any, Literal, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from pydantic import BaseModel, Field
+
+from app.agents.runtime import ExecutionState
+from app import live_ops
+from app.guard.api_keys import (
+    ApiKey,
+    all_keys_for_tenant,
+    configured_keys,
+    create_db_key,
+    require_api_key,
+    revoke_db_key,
+    valid_name,
+)
+from app.guard.policy_store import get_tenant_policy, upsert_tenant_policy
+from app.guard.store import ALLOW, DENY, EXPIRED, PENDING, STORE, Decision, age_seconds
+from app.observability.scrubber import SensitiveDataScrubber
+from app.observability.telemetry import TELEMETRY
+from app.security.operator_auth import current_operator_session, current_tenant_id
+
+router = APIRouter(prefix="/api/v1/guard", tags=["Guard"])
+console_router = APIRouter(
+    prefix="/api/v1/guard/console",
+    tags=["Guard"],
+    dependencies=[Depends(live_ops._require_live_dashboard_enabled)],  # noqa: SLF001
+)
+
+_ACTION_RE = r"^[A-Za-z0-9][A-Za-z0-9_.:/\-*]{0,119}$"
+_SOURCE_RE = r"^[a-z0-9][a-z0-9_.-]{0,31}$"
+MAX_PAYLOAD = 2000
+MAX_RESULT_TEXT = 4000
+
+
+def _prefixes(name: str, default: str = "") -> list[str]:
+    return [p.strip() for p in os.getenv(name, default).split(",") if p.strip()]
+
+
+def guard_config(tenant_id: Optional[str] = None) -> live_ops.PipelineConfig:
+    if tenant_id:
+        policy = get_tenant_policy(tenant_id)
+        return live_ops.PipelineConfig(
+            name="guard",
+            description=f"Guard policy for {tenant_id} ({policy.source}).",
+            denied_action_prefixes=list(policy.deny_prefixes),
+            approval_required_prefixes=list(policy.approval_required_prefixes),
+        )
+    return live_ops.PipelineConfig(
+        name="guard",
+        description="Server-side guard policy from AGENTOPS_GUARD_* settings.",
+        denied_action_prefixes=_prefixes("AGENTOPS_GUARD_DENY"),
+        approval_required_prefixes=_prefixes("AGENTOPS_GUARD_REQUIRE_APPROVAL", "critical:"),
+    )
+
+
+def allowed_regions(tenant_id: Optional[str] = None) -> list[str]:
+    if tenant_id:
+        return list(get_tenant_policy(tenant_id).allowed_regions)
+    return _prefixes("AGENTOPS_GUARD_ALLOWED_REGIONS", "us-east-1,eu-central-1")
+
+
+def _runtime(tenant_id: Optional[str] = None) -> live_ops.PipelineRuntime:
+    # Shares the dashboard's quota buckets, approval service and pending-run store, so
+    # paused guard decisions appear in the same approval inbox and quotas are real.
+    return live_ops.PipelineRuntime(
+        config=guard_config(tenant_id),
+        quota_manager=live_ops._QUOTA_MANAGER,  # noqa: SLF001
+        approval_service=live_ops._APPROVAL_SERVICE,  # noqa: SLF001
+        pending_runs=live_ops._PENDING_RUNS,  # noqa: SLF001
+        record_history=True,
+    )
+
+
+def _require_console_admin(request: Request) -> tuple[str, str]:
+    """Returns (username, tenant_id). Requires a tenant-bound admin session."""
+    session = current_operator_session(request)
+    if session is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Sign in to manage keys and policy.",
+        )
+    if not session.tenant_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                "Your account is not bound to a tenant. "
+                "Use create_tenant_user.py or AGENTOPS_DASHBOARD_USER_TENANTS."
+            ),
+        )
+    # Env users mapped to a tenant are issued role=admin; DB reviewers/viewers cannot mint keys.
+    if session.role not in (None, "admin"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin role required.")
+    return session.username, session.tenant_id
+
+
+class GuardCheckRequest(BaseModel):
+    agent_id: str = Field(min_length=1, max_length=100, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:@\-]{0,99}$")
+    action: str = Field(min_length=1, max_length=120, pattern=_ACTION_RE)
+    resource: str = Field(default="", max_length=200)
+    payload: str = Field(default="", max_length=MAX_PAYLOAD)
+    risk: Literal["low", "normal", "high"] = "normal"
+    target_region: Optional[str] = Field(default=None, min_length=1, max_length=64)
+    estimated_tokens: int = Field(default=500, ge=1, le=500_000)
+    source: str = Field(default="api", pattern=_SOURCE_RE)
+
+
+class GuardResultRequest(BaseModel):
+    status: Literal["succeeded", "failed"]
+    output: str = Field(default="", max_length=20_000)
+    error: str = Field(default="", max_length=20_000)
+    duration_ms: Optional[float] = Field(default=None, ge=0, le=86_400_000)
+
+
+class GuardBlockedRequest(BaseModel):
+    agent_id: str = Field(min_length=1, max_length=100, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:@\-]{0,99}$")
+    action: str = Field(min_length=1, max_length=120, pattern=_ACTION_RE)
+    resource: str = Field(default="", max_length=200)
+    payload: str = Field(default="", max_length=MAX_PAYLOAD)
+    reason: str = Field(min_length=1, max_length=500)
+    blocked_by: str = Field(pattern=r"^[a-z0-9][a-z0-9_.-]{0,47}$")
+    findings: list[str] = Field(default_factory=list, max_length=20)
+    source: str = Field(default="api", pattern=_SOURCE_RE)
+
+
+def _blocked_step(resp: live_ops.LiveRunResponse) -> Optional[live_ops.StepTrace]:
+    return next((s for s in resp.steps if s.status in {"BLOCKED", "FAILED"}), None)
+
+
+def _apply_run(decision: Decision, resp: live_ops.LiveRunResponse) -> None:
+    """Copy a pipeline outcome onto the decision."""
+    out = resp.final_output or {}
+    decision.trace_id = resp.trace_id
+    decision.approval_id = resp.approval_id or decision.approval_id
+    decision.required_quorum = resp.required_quorum or decision.required_quorum
+    decision.approvers = list(resp.approvals_collected or [])
+    if resp.final_state == ExecutionState.COMPLETED.value:
+        decision.status = ALLOW
+        decision.reason = (
+            f"Approved by {', '.join(decision.approvers)}." if decision.approvers else "Allowed by policy."
+        )
+    elif resp.final_state == ExecutionState.AWAITING_APPROVAL.value:
+        decision.status = PENDING
+        decision.reason = f"Waiting for {resp.required_quorum or 2} reviewers to approve in the AgentOps dashboard."
+    else:
+        decision.status = DENY
+        step = _blocked_step(resp)
+        decision.blocked_by = step.name if step else None
+        decision.violations = [str(v) for v in out.get("violations", [])][:20]
+        decision.rejected_by = out.get("rejected_by")
+        reason = out.get("reason") or out.get("error") or (step.explanation if step else "")
+        if decision.violations:
+            reason = f"{reason} {'; '.join(decision.violations)}".strip()
+        decision.reason = reason or "Blocked by AgentOps governance."
+    if decision.status != PENDING:
+        decision.decided_at = datetime.now(timezone.utc).isoformat()
+
+
+def _on_run(resp: live_ops.LiveRunResponse) -> None:
+    decision = STORE.get(resp.run_id)
+    if decision is not None and decision.status == PENDING:
+        _apply_run(decision, resp)
+        STORE.save(decision)
+        if decision.status != PENDING:
+            TELEMETRY.record_resolution(decision)
+
+
+live_ops.add_run_listener(_on_run)
+
+
+def _refresh(decision: Decision) -> Decision:
+    """Mark a paused decision expired once its approval window has passed."""
+    if decision.status != PENDING or not decision.approval_id:
+        return decision
+    live_ops._purge_expired_pending()  # noqa: SLF001
+    if live_ops.pending_approval_exists(decision.approval_id):
+        return decision
+    # Not paused any more. If no listener result arrived, it timed out (allow a short grace
+    # period for a signature that is being processed right now). Use wall-clock age so TTL
+    # still works after a process restart with durable decisions.
+    age = age_seconds(decision)
+    if age >= live_ops.PENDING_APPROVAL_TTL_SECONDS:
+        decision.status = EXPIRED
+        decision.reason = "Nobody approved this in time. Ask again to restart the approval."
+        decision.decided_at = datetime.now(timezone.utc).isoformat()
+        STORE.save(decision)
+        TELEMETRY.record_resolution(decision)
+    return decision
+
+
+def _own(decision_id: str, key: ApiKey) -> Decision:
+    decision = STORE.get(decision_id, tenant_id=key.tenant_id)
+    if decision is None or decision.tenant_id != key.tenant_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Decision not found.")
+    return decision
+
+
+@router.post("/check", summary="Ask AgentOps before an agent acts")
+def check(body: GuardCheckRequest, request: Request, key: ApiKey = Depends(require_api_key)) -> dict[str, Any]:
+    started_ns = time.time_ns()
+    regions = allowed_regions(key.tenant_id)
+    payload = SensitiveDataScrubber.scrub_text(body.payload)
+    resource = body.resource.strip() or f"agent://{body.agent_id}"
+    scrubbed_resource = SensitiveDataScrubber.scrub_text(resource)[:200]
+
+    dm_advice = None
+    try:
+        from app.decision_models.guard_hook import advise_guard_check
+
+        dm_advice = advise_guard_check(
+            action=body.action,
+            resource=scrubbed_resource,
+            payload=payload,
+            risk=body.risk,
+            tenant_id=key.tenant_id,
+        )
+    except Exception:  # noqa: BLE001 — never fail the guard path
+        dm_advice = None
+
+    if dm_advice is not None and dm_advice.force_deny:
+        now = datetime.now(timezone.utc).isoformat()
+        decision = Decision(
+            decision_id=f"dm-{uuid.uuid4().hex}",
+            tenant_id=key.tenant_id,
+            key_label=key.label,
+            agent_id=body.agent_id,
+            source=body.source,
+            action=body.action,
+            resource=scrubbed_resource,
+            payload=payload,
+            redacted=payload != body.payload,
+            status=DENY,
+            reason=dm_advice.reason or "Denied by decision model.",
+            trace_id=uuid.uuid4().hex,
+            decided_at=now,
+            blocked_by="decision_model",
+        )
+        STORE.add(decision)
+        out = decision.public()
+        out["decision_model"] = dm_advice.payload
+        return out
+
+    req = live_ops.LiveRunRequest(
+        agent_id=body.agent_id,
+        tenant_id=key.tenant_id,
+        roles=list(key.roles),
+        action=body.action,
+        resource=scrubbed_resource,
+        target_region=body.target_region or (regions[0] if regions else "us-east-1"),
+        allowed_regions=regions,
+        payload=payload,
+        estimated_tokens=body.estimated_tokens,
+        require_approval=body.risk == "high"
+        or (dm_advice.force_approval if dm_advice is not None else False),
+    )
+    resp = live_ops.run_pipeline(req, _runtime(key.tenant_id))
+    decision = Decision(
+        decision_id=resp.run_id,
+        tenant_id=key.tenant_id,
+        key_label=key.label,
+        agent_id=body.agent_id,
+        source=body.source,
+        action=body.action,
+        resource=req.resource,
+        payload=payload,
+        redacted=payload != body.payload,
+        status=PENDING,
+        reason="",
+        trace_id=resp.trace_id,
+    )
+    _apply_run(decision, resp)
+    STORE.add(decision)
+    TELEMETRY.record_check(decision, resp, started_ns=started_ns, headers=request.headers)
+    out = decision.public()
+    if dm_advice is not None:
+        out["decision_model"] = dm_advice.payload
+        if dm_advice.reason and decision.status == PENDING and "Waiting" in (decision.reason or ""):
+            out["reason"] = f"{decision.reason} ({dm_advice.reason})"
+    return out
+
+
+@router.post("/blocked", summary="Record an action a client blocked on its own (audit only)")
+def record_blocked(
+    body: GuardBlockedRequest, request: Request, key: ApiKey = Depends(require_api_key)
+) -> dict[str, Any]:
+    payload = SensitiveDataScrubber.scrub_text(body.payload)
+    now = datetime.now(timezone.utc).isoformat()
+    decision = Decision(
+        decision_id=f"blk-{uuid.uuid4().hex}",
+        tenant_id=key.tenant_id,
+        key_label=key.label,
+        agent_id=body.agent_id,
+        source=body.source,
+        action=body.action,
+        resource=SensitiveDataScrubber.scrub_text(body.resource.strip() or f"agent://{body.agent_id}")[:200],
+        payload=payload,
+        redacted=payload != body.payload,
+        status=DENY,
+        reason=SensitiveDataScrubber.scrub_text(body.reason)[:500],
+        trace_id=uuid.uuid4().hex,
+        decided_at=now,
+        blocked_by=body.blocked_by,
+        violations=[str(f)[:80] for f in body.findings],
+    )
+    STORE.add(decision)
+    TELEMETRY.record_blocked(decision, headers=request.headers)
+    return decision.public()
+
+
+@router.get("/decisions/{decision_id}", summary="Current state of a decision")
+def get_decision(decision_id: str, key: ApiKey = Depends(require_api_key)) -> dict[str, Any]:
+    return _refresh(_own(decision_id, key)).public()
+
+
+@router.get("/decisions", summary="Recent decisions for this API key's tenant")
+def list_decisions(
+    limit: int = Query(default=50, ge=1, le=500), key: ApiKey = Depends(require_api_key)
+) -> dict[str, Any]:
+    return {"decisions": [_refresh(d).public() for d in STORE.recent(key.tenant_id, limit)]}
+
+
+def _clip(text: str, limit: int = MAX_RESULT_TEXT) -> str:
+    text = SensitiveDataScrubber.scrub_text(text or "")
+    return text if len(text) <= limit else text[:limit] + "...[truncated]"
+
+
+@router.post("/decisions/{decision_id}/result", summary="Report what happened after an allowed action")
+def report_result(
+    decision_id: str, body: GuardResultRequest, key: ApiKey = Depends(require_api_key)
+) -> dict[str, Any]:
+    decision = _refresh(_own(decision_id, key))
+    if decision.status != ALLOW:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Only allowed actions can report a result (this decision is '{decision.status}').",
+        )
+    result = {
+        "status": body.status,
+        "output": _clip(body.output),
+        "error": _clip(body.error, 2000),
+        "duration_ms": body.duration_ms,
+        "reported_at": datetime.now(timezone.utc).isoformat(),
+    }
+    decision, stored = STORE.set_result_once(decision_id, result, tenant_id=key.tenant_id)
+    if not stored:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="A result was already reported.")
+    TELEMETRY.record_result(decision, result)
+    return decision.public()
+
+
+# ----------------------------------------------------------------------
+# Dashboard views (operator sign-in, like the rest of the console).
+# ----------------------------------------------------------------------
+@console_router.get("/activity", summary="Recent guard decisions (scoped to the signed-in tenant when set)")
+def console_activity(
+    request: Request, limit: int = Query(default=50, ge=1, le=500)
+) -> dict[str, Any]:
+    from app.security.operator_auth import current_tenant_id
+
+    tenant_id = current_tenant_id(request)
+    return {
+        "tenant_id": tenant_id,
+        "decisions": [_refresh(d).public() for d in STORE.recent(tenant_id, limit)],
+    }
+
+
+@console_router.get("/usage", summary="Monthly decision usage and soft plan limit for the signed-in tenant")
+def console_usage(request: Request) -> dict[str, Any]:
+    from app.security.operator_auth import current_tenant_id
+    from app.usage.meter import default_monthly_limit, month_summary
+
+    tenant_id = current_tenant_id(request)
+    if not tenant_id:
+        return {
+            "tenant_id": None,
+            "note": "Sign in with a tenant-scoped console user to see usage.",
+            "monthly_limit_default": default_monthly_limit(),
+        }
+    return month_summary(tenant_id).public()
+
+
+@console_router.get("/billing", summary="Plan, subscription, and usage for the signed-in tenant")
+def console_billing(request: Request) -> dict[str, Any]:
+    from app.billing.service import get_billing_summary
+
+    _, tenant_id = _require_console_admin(request)
+    try:
+        return get_billing_summary(tenant_id)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
+
+
+class ConsoleCheckoutRequest(BaseModel):
+    plan_code: str = Field(min_length=1, max_length=64)
+    success_url: str = Field(default="http://127.0.0.1:8010/", max_length=500)
+    cancel_url: str = Field(default="http://127.0.0.1:8010/", max_length=500)
+
+
+@console_router.post("/billing/checkout", summary="Start checkout or stub-upgrade to a plan")
+def console_billing_checkout(body: ConsoleCheckoutRequest, request: Request) -> dict[str, Any]:
+    from app.billing.service import start_checkout
+
+    username, tenant_id = _require_console_admin(request)
+    try:
+        return start_checkout(
+            tenant_id,
+            body.plan_code,
+            success_url=body.success_url,
+            cancel_url=body.cancel_url,
+            created_by=username,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
+
+
+@console_router.get("/export", summary="Export tenant data (admin; no secrets)")
+def console_export(
+    request: Request, decision_limit: int = Query(default=500, ge=1, le=2000)
+) -> dict[str, Any]:
+    from app.security.tenant_data import export_tenant
+
+    _, tenant_id = _require_console_admin(request)
+    try:
+        return export_tenant(tenant_id, decision_limit=decision_limit)
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
+
+
+@console_router.post("/tenant/delete", summary="Soft-delete tenant (revoke keys, status=deleted)")
+def console_soft_delete(request: Request) -> dict[str, Any]:
+    from app.security.tenant_data import soft_delete_tenant
+
+    _, tenant_id = _require_console_admin(request)
+    try:
+        return soft_delete_tenant(tenant_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+class ConsoleWipeRequest(BaseModel):
+    confirm: str = Field(min_length=1, max_length=128)
+
+
+@console_router.post("/tenant/wipe", summary="Hard-wipe tenant-scoped rows (confirm=tenant_id)")
+def console_wipe(body: ConsoleWipeRequest, request: Request) -> dict[str, Any]:
+    from app.security.tenant_data import wipe_tenant
+
+    _, tenant_id = _require_console_admin(request)
+    try:
+        return wipe_tenant(tenant_id, confirm=body.confirm)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@console_router.get("/keys", summary="Configured API keys (labels only) and when each was last used")
+def console_keys(request: Request) -> dict[str, Any]:
+    tenant_id = current_tenant_id(request)
+    recent = STORE.recent(tenant_id, 500)
+    keys = all_keys_for_tenant(tenant_id) if tenant_id else configured_keys()
+    out = []
+    for key in keys:
+        mine = [d for d in recent if d.key_label == key.label and d.tenant_id == key.tenant_id]
+        out.append(
+            {
+                "label": key.label,
+                "tenant_id": key.tenant_id,
+                "roles": list(key.roles),
+                "source": key.source,
+                "last_used": mine[0].created_at if mine else None,
+                "recent_decisions": len(mine),
+                "sources": sorted({d.source for d in mine}),
+            }
+        )
+    return {"tenant_id": tenant_id, "keys": out}
+
+
+class ConsoleCreateKeyRequest(BaseModel):
+    label: str = Field(min_length=1, max_length=64)
+    roles: list[str] = Field(default_factory=lambda: ["agent"])
+
+
+@console_router.post("/keys", summary="Create an agent API key for the signed-in tenant")
+def console_create_key(body: ConsoleCreateKeyRequest, request: Request) -> dict[str, Any]:
+    username, tenant_id = _require_console_admin(request)
+    if not valid_name(body.label):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid label.")
+    roles = tuple(r.strip() for r in body.roles if valid_name(r.strip())) or ("agent",)
+    try:
+        from app.security.tenancy import ensure_tenant
+
+        ensure_tenant(tenant_id)
+        plaintext, key = create_db_key(
+            tenant_id=tenant_id, label=body.label, roles=roles, created_by=username
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    return {
+        "api_key": plaintext,
+        "label": key.label,
+        "tenant_id": key.tenant_id,
+        "roles": list(key.roles),
+        "source": "db",
+        "note": "Store this key now; it is not shown again.",
+    }
+
+
+@console_router.post("/keys/{label}/revoke", summary="Revoke a DB API key for the signed-in tenant")
+def console_revoke_key(label: str, request: Request) -> dict[str, Any]:
+    _, tenant_id = _require_console_admin(request)
+    if not revoke_db_key(tenant_id, label):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Key not found or already revoked.")
+    return {"revoked": True, "label": label, "tenant_id": tenant_id}
+
+
+@console_router.get("/policy", summary="Guard policy for the signed-in tenant")
+def console_get_policy(request: Request) -> dict[str, Any]:
+    session = current_operator_session(request)
+    tenant_id = session.tenant_id if session else current_tenant_id(request)
+    if not tenant_id:
+        # Unscoped env operator: show global env defaults.
+        from app.guard.policy_store import env_defaults
+
+        d = env_defaults()
+        return {
+            "tenant_id": None,
+            "source": "env",
+            "deny_prefixes": list(d.deny_prefixes),
+            "approval_required_prefixes": list(d.approval_required_prefixes),
+            "allowed_regions": list(d.allowed_regions),
+        }
+    policy = get_tenant_policy(tenant_id)
+    return {
+        "tenant_id": tenant_id,
+        "source": policy.source,
+        "deny_prefixes": list(policy.deny_prefixes),
+        "approval_required_prefixes": list(policy.approval_required_prefixes),
+        "allowed_regions": list(policy.allowed_regions),
+    }
+
+
+class ConsolePolicyUpdate(BaseModel):
+    deny_prefixes: list[str] = Field(default_factory=list)
+    approval_required_prefixes: list[str] = Field(default_factory=lambda: ["critical:"])
+    allowed_regions: list[str] = Field(default_factory=lambda: ["us-east-1", "eu-central-1"])
+
+
+@console_router.put("/policy", summary="Update guard policy for the signed-in tenant")
+def console_put_policy(body: ConsolePolicyUpdate, request: Request) -> dict[str, Any]:
+    username, tenant_id = _require_console_admin(request)
+    policy = upsert_tenant_policy(
+        tenant_id,
+        deny_prefixes=body.deny_prefixes,
+        approval_required_prefixes=body.approval_required_prefixes,
+        allowed_regions=body.allowed_regions,
+        updated_by=username,
+    )
+    return {
+        "tenant_id": tenant_id,
+        "source": policy.source,
+        "deny_prefixes": list(policy.deny_prefixes),
+        "approval_required_prefixes": list(policy.approval_required_prefixes),
+        "allowed_regions": list(policy.allowed_regions),
+    }
+
+
+class ConsoleCreateInviteRequest(BaseModel):
+    role: str = Field(default="reviewer", max_length=32)
+    email: Optional[str] = Field(default=None, max_length=320)
+    ttl_hours: int = Field(default=72, ge=1, le=24 * 30)
+
+
+@console_router.get("/invites", summary="List invites for the signed-in tenant")
+def console_list_invites(
+    request: Request, include_closed: bool = Query(default=False)
+) -> dict[str, Any]:
+    _, tenant_id = _require_console_admin(request)
+    from app.security.invites import list_invites
+
+    return {"tenant_id": tenant_id, "invites": list_invites(tenant_id, include_closed=include_closed)}
+
+
+@console_router.post("/invites", summary="Create a tenant invite (admin; token shown once)")
+def console_create_invite(body: ConsoleCreateInviteRequest, request: Request) -> dict[str, Any]:
+    username, tenant_id = _require_console_admin(request)
+    from app.security.invites import create_invite
+
+    try:
+        inv = create_invite(
+            tenant_id,
+            role=body.role,
+            email=body.email,
+            created_by=username,
+            ttl_hours=body.ttl_hours,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
+    return {
+        "invite_id": str(inv.invite_id),
+        "tenant_id": inv.tenant_id,
+        "role": inv.role,
+        "email": inv.email,
+        "expires_at": inv.expires_at.isoformat(),
+        "token": inv.token,
+        "note": "Store this token now; it is not shown again.",
+    }
+
+
+@console_router.post("/invites/{invite_id}/revoke", summary="Revoke an open invite")
+def console_revoke_invite(invite_id: str, request: Request) -> dict[str, Any]:
+    _, tenant_id = _require_console_admin(request)
+    from app.security.invites import revoke_invite
+
+    if not revoke_invite(tenant_id, invite_id):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Invite not found or already closed.",
+        )
+    return {"revoked": True, "invite_id": invite_id, "tenant_id": tenant_id}
+

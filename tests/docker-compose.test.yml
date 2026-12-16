@@ -1,0 +1,115 @@
+# ==============================================================================
+# AgentOps Phase 2.5 — Fully Containerized Test Harness (Path 2)
+# Architecture Version: V3.4.10 — FROZEN | Revision 1.10
+#
+# GOVERNANCE NOTICE:
+# - This file is for isolated Phase 2.5 test harness orchestration ONLY.
+# - DO NOT EXECUTE STAGE 5 LIVE EXECUTION WITHOUT EXPLICIT SEPARATE AUTHORIZATION.
+# - Zero host ports published. Zero host bind mounts. Zero Docker socket mounts.
+# - Both services attached exclusively to agentops-internal-net (internal: true).
+#
+# Teardown Protocol:
+#   Resource-by-resource teardown via exact captured container and network IDs.
+#   NEVER execute project-wide 'docker compose down -v'.
+# ==============================================================================
+
+name: agentops-test-harness
+
+services:
+  # ----------------------------------------------------------------------------
+  # Service 1: PostgreSQL 16 Isolated Database Engine
+  # ----------------------------------------------------------------------------
+  agentops-postgres-test:
+    image: postgres:16-bookworm@sha256:4a0c8b6d76bb9d564fa734fa09ef8529da1b272e51dd43c7b949ab3d64cc152f
+    restart: "no"
+
+    # Strictly zero published host ports: Database is completely unexposed to host or internet
+
+    environment:
+      POSTGRES_DB: agentops_test
+      POSTGRES_USER: agentops_bootstrap
+      POSTGRES_PASSWORD: "${AGENTOPS_TEST_BOOTSTRAP_PASSWORD:?Error: AGENTOPS_TEST_BOOTSTRAP_PASSWORD must be explicitly provided in environment}"
+      PGDATA: /var/lib/postgresql/data/pgdata
+
+    # PostgreSQL engine parameters tuned for deterministic lock contention and concurrency testing
+    # DURABILITY QUALIFICATION (Section 7.1):
+    # fsync=off, synchronous_commit=off, and full_page_writes=off are enabled solely for isolated
+    # concurrency and lock-contention testing in ephemeral tmpfs.
+    # THIS CONFIGURATION EXCLUDES CRASH DURABILITY AND PRODUCTION RECOVERY GUARANTEES.
+    command: >
+      postgres -c deadlock_timeout=100ms -c log_lock_waits=on -c max_connections=100 -c shared_buffers=128MB -c work_mem=16MB -c temp_buffers=16MB -c fsync=off -c synchronous_commit=off -c full_page_writes=off
+
+    # EPHEMERAL STORAGE QUALIFICATION (Section 7.2):
+    # In-memory tmpfs storage guarantees 100% ephemeral state: zero host disk persistence.
+    # This is container-mounted tmpfs, NOT a Docker-managed named volume.
+    # Stopping and removing the container releases this ephemeral storage immediately.
+    tmpfs:
+      - /var/lib/postgresql/data:rw,noexec,nosuid,size=1024m
+
+    # Deterministic health check: test runners must wait until this passes
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U agentops_bootstrap -d agentops_test -h 127.0.0.1 -p 5432" ]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+      start_period: 3s
+
+    # Container isolation & least privilege: no privileged mode, no host networking
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
+
+    networks:
+      - agentops-internal-net
+
+  # ----------------------------------------------------------------------------
+  # Service 2: Containerized Python Test Runner
+  # ----------------------------------------------------------------------------
+  agentops-test-runner:
+    build:
+      context: ..
+      dockerfile: tests/Dockerfile.test-runner
+    image: agentops-test-runner:v3.4.10
+    restart: "no"
+
+    # Strictly zero published host ports
+
+    depends_on:
+      agentops-postgres-test:
+        condition: service_healthy
+
+    environment:
+      PYTHONUNBUFFERED: "1"
+      AGENTOPS_HARNESS_MODE: "container"
+      AGENTOPS_DB_HOST: "agentops-postgres-test"
+      AGENTOPS_DB_PORT: "5432"
+      AGENTOPS_DB_NAME: "agentops_test"
+      AGENTOPS_DB_USER: "agentops_bootstrap"
+      AGENTOPS_TEST_BOOTSTRAP_PASSWORD: "${AGENTOPS_TEST_BOOTSTRAP_PASSWORD:?Error: AGENTOPS_TEST_BOOTSTRAP_PASSWORD must be explicitly provided in environment}"
+
+    read_only: true
+    user: "10001:10001"
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+      - /app/tests/logs:rw,noexec,nosuid,size=64m
+
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+    networks:
+      - agentops-internal-net
+
+networks:
+  agentops-internal-net:
+    name: agentops-test-harness_agentops-internal-net
+    driver: bridge
+    internal: true

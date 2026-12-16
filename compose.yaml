@@ -1,0 +1,64 @@
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: agentops-postgres
+
+    restart: unless-stopped
+
+    environment:
+      POSTGRES_DB: agentops
+      POSTGRES_USER: agentops_app
+      POSTGRES_PASSWORD: ${AGENTOPS_DB_PASSWORD:?AGENTOPS_DB_PASSWORD must be set}
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"
+
+    ports:
+      - "127.0.0.1:5433:5432"
+
+    volumes:
+      - agentops_postgres_data:/var/lib/postgresql/data
+
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -U agentops_app -d agentops
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # Opt-in: `docker compose --profile app up -d --build` also runs the API server.
+  # Run a queue worker for one tenant with:
+  #   docker compose --profile app run --rm app python scripts/run_worker.py --tenant-id T --agent-id A
+  # Plain `docker compose up -d` still starts only Postgres, as before.
+  # Settings come from .env (see .env.example); the database host is overridden to the
+  # postgres service. The dashboard is published on 127.0.0.1:8010 only.
+  app:
+    profiles: ["app"]
+    build: .
+    container_name: agentops-app
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      AGENTOPS_DB_HOST: postgres
+      AGENTOPS_DB_PORT: "5432"
+    ports:
+      - "127.0.0.1:8010:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # Opt-in: `docker compose --profile otel up -d jaeger` runs Jaeger, a free trace viewer, to try
+  # the OpenTelemetry export locally. Set AGENTOPS_OTEL_ENABLED=true and OTEL_METRICS_EXPORTER=none
+  # (Jaeger stores traces only), then open http://127.0.0.1:16686.
+  # From the app container use OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4318.
+  jaeger:
+    profiles: ["otel"]
+    image: jaegertracing/jaeger:2.11.0
+    container_name: agentops-jaeger
+    ports:
+      - "127.0.0.1:16686:16686"
+      - "127.0.0.1:4318:4318"
+
+volumes:
+  agentops_postgres_data:

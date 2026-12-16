@@ -1,0 +1,21 @@
+# Render Blueprint for $0/month free deployment (combine with Neon or Supabase free Postgres).
+services:
+  - type: web
+    name: agentops-platform
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    envVars:
+      - key: AGENTOPS_DASHBOARD_AUTH
+        value: "on"
+      - key: AGENTOPS_PUBLIC_SIGNUP
+        value: "on"
+      - key: AGENTOPS_GUARD_DURABLE
+        value: "on"
+      - key: AGENTOPS_AUTO_MIGRATE
+        value: "true"
+      - key: AGENTOPS_DASHBOARD_SESSION_SECRET
+        generateValue: true
+      - key: DATABASE_URL
+        sync: false

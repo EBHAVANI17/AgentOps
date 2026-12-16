@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AgentOps sign up</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232563eb'/%3E%3Cpath d='M9 22l7-13 7 13M12 17h8' stroke='white' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap" />
+  <link rel="stylesheet" href="/assets/console.css" />
+  <style>
+    html, body { height: 100%; }
+    .pane { display: grid; place-items: center; min-height: 100%; padding: 40px 24px; background: var(--surface); }
+    form { width: 100%; max-width: 400px; }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 650; font-size: 17px; letter-spacing: -.02em; margin-bottom: 36px; }
+    form h1 { font-size: 28px; margin-bottom: 6px; }
+    form > p { color: var(--muted); margin-bottom: 18px; }
+    input { padding: 11px 12px; font-size: 16px; }
+    .foot { margin-top: 22px; font-size: 13px; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <div class="pane">
+    <form id="signup-form" novalidate>
+      <div class="brand"><svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#2563eb"/><path d="M9 22l7-13 7 13M12 17h8" stroke="#fff" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>AgentOps</div>
+      <h1>Create your workspace</h1>
+      <p>Start a tenant and an admin account for the console.</p>
+      <label for="company">Company name</label>
+      <input id="company" name="company" required maxlength="200" autocomplete="organization" />
+      <label for="username">Username</label>
+      <input id="username" name="username" required maxlength="64" autocomplete="username" />
+      <label for="password">Password</label>
+      <input id="password" name="password" type="password" required maxlength="256" autocomplete="new-password" />
+      <button type="submit" class="btn primary block" id="submit" style="margin-top:22px">Create account</button>
+      <div id="error" class="banner err hidden" role="alert" style="margin:14px 0 0"></div>
+      <p class="foot">Already have an account? <a href="/login">Sign in</a></p>
+    </form>
+  </div>
+  <script>
+    {
+      const form = document.getElementById('signup-form');
+      const errorBox = document.getElementById('error');
+      const button = document.getElementById('submit');
+      const showError = msg => { errorBox.textContent = msg; errorBox.classList.toggle('hidden', !msg); };
+      fetch('/api/v1/console/signup/enabled').then(r => r.json()).then(d => {
+        if (!d.enabled) {
+          showError('Public sign-up is turned off on this server.');
+          button.disabled = true;
+        }
+      }).catch(() => {});
+      form.addEventListener('submit', async event => {
+        event.preventDefault();
+        showError('');
+        const company_name = document.getElementById('company').value.trim();
+        const username = document.getElementById('username').value.trim();
+        const password = document.getElementById('password').value;
+        if (!company_name || !username || !password) { showError('Fill in all fields.'); return; }
+        button.disabled = true; button.textContent = 'Creating…';
+        try {
+          const r = await fetch('/api/v1/console/signup', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ company_name, username, password }),
+          });
+          const body = await r.json().catch(() => ({}));
+          if (!r.ok) {
+            showError(body.detail || body.title || 'Sign-up failed.');
+            button.disabled = false; button.textContent = 'Create account';
+            return;
+          }
+          location.href = '/login';
+        } catch (err) {
+          showError('Network error. Try again.');
+          button.disabled = false; button.textContent = 'Create account';
+        }
+      });
+    }
+  </script>
+</body>
+</html>

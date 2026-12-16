@@ -1,0 +1,47 @@
+[2026-11-23T06:39:15.762190Z] ================================================================================
+[2026-11-23T06:39:15.773414Z] AGENTOPS PHASE 2.5 — TEST DATABASE BOOTSTRAP PROVISIONER
+[2026-11-23T06:39:15.774744Z] ================================================================================
+[2026-11-23T06:39:15.775636Z] Target Configuration: 127.0.0.1:54329/agentops_test
+[2026-11-23T06:39:15.776513Z] Provisioning Mode: DRY RUN (Static Inspection)
+[2026-11-23T06:39:15.790714Z] Canonical Contract Parsed: 14 blocks (185,946 characters) of verified SQL.
+[2026-11-23T06:39:15.792597Z] --- Dry Run Validation Successful ---
+[2026-11-23T06:39:15.794304Z] 1. Connection guard verified: strictly targets 127.0.0.1:54329/agentops_test.
+[2026-11-23T06:39:15.795269Z] 2. Roles plan: creates agentops_db_owner, agentops_queue_admin, etc.
+[2026-11-23T06:39:15.796399Z] 3. Alembic baseline: applies revisions 6df26d689931..881bcb83d7fa.
+[2026-11-23T06:39:15.797159Z] 4. Canonical DDL: provisions 8 core tables with universal forced RLS.
+[2026-11-23T06:39:15.798193Z] 5. Canonical routines: loads claim, reconciliation, and 100-assertion verifier.
+[2026-11-23T06:39:15.799514Z] Static bootstrap plan is verified and ready for execution upon runtime authorization.
+[2026-11-23T06:40:28.184174Z] ================================================================================
+[2026-11-23T06:40:28.185747Z] AGENTOPS PHASE 2.5 — TEST DATABASE BOOTSTRAP PROVISIONER
+[2026-11-23T06:40:28.187120Z] ================================================================================
+[2026-11-23T06:40:28.188525Z] Target Configuration: 127.0.0.1:54329/agentops_test
+[2026-11-23T06:40:28.189559Z] Provisioning Mode: LIVE PROVISIONING
+[2026-11-23T06:40:28.202179Z] Canonical Contract Parsed: 14 blocks (185,946 characters) of verified SQL.
+[2026-11-23T06:40:28.203061Z] Live Execution: Initiating database connection (connect_timeout=10s)...
+[2026-11-23T06:40:38.741752Z] FATAL: Database connection failed (SQLSTATE: None): ConnectionTimeout: connection timeout expired
+[2026-11-26T07:41:57.207836Z] ================================================================================
+[2026-11-26T07:41:57.216323Z] AGENTOPS PHASE 2.5 — TEST DATABASE BOOTSTRAP PROVISIONER
+[2026-11-26T07:41:57.220225Z] ================================================================================
+[2026-11-26T07:41:57.222874Z] Target Configuration: 127.0.0.1:54329/agentops_test
+[2026-11-26T07:41:57.226306Z] Provisioning Mode: DRY RUN (Static Inspection)
+[2026-11-26T07:41:57.306032Z] Canonical Contract Parsed: 14 blocks (185,946 characters) of verified SQL.
+[2026-11-26T07:41:57.307048Z] --- Dry Run Validation Successful ---
+[2026-11-26T07:41:57.307622Z] 1. Connection guard verified: strictly targets 127.0.0.1:54329/agentops_test.
+[2026-11-26T07:41:57.308065Z] 2. Roles plan: creates agentops_db_owner, agentops_queue_admin, etc.
+[2026-11-26T07:41:57.308397Z] 3. Alembic baseline: applies revisions 6df26d689931..881bcb83d7fa.
+[2026-11-26T07:41:57.308687Z] 4. Canonical DDL: provisions 8 core tables with universal forced RLS.
+[2026-11-26T07:41:57.308975Z] 5. Canonical routines: loads claim, reconciliation, and 100-assertion verifier.
+[2026-11-26T07:41:57.309367Z] Static bootstrap plan is verified and ready for execution upon runtime authorization.
+[2026-12-01T10:42:13.535547Z] ================================================================================
+[2026-12-01T10:42:13.537320Z] AGENTOPS PHASE 2.5 — TEST DATABASE BOOTSTRAP PROVISIONER
+[2026-12-01T10:42:13.538724Z] ================================================================================
+[2026-12-01T10:42:13.540181Z] Target Configuration: 127.0.0.1:54329/agentops_test
+[2026-12-01T10:42:13.541298Z] Provisioning Mode: DRY RUN (Static Inspection)
+[2026-12-01T10:42:13.579478Z] Canonical Contract Parsed: 14 blocks (185,946 characters) of verified SQL.
+[2026-12-01T10:42:13.580182Z] --- Dry Run Validation Successful ---
+[2026-12-01T10:42:13.580752Z] 1. Connection guard verified: strictly targets 127.0.0.1:54329/agentops_test.
+[2026-12-01T10:42:13.581382Z] 2. Roles plan: creates agentops_db_owner, agentops_queue_admin, etc.
+[2026-12-01T10:42:13.582585Z] 3. Alembic baseline: applies revisions 6df26d689931..881bcb83d7fa.
+[2026-12-01T10:42:13.583578Z] 4. Canonical DDL: provisions 8 core tables with universal forced RLS.
+[2026-12-01T10:42:13.584445Z] 5. Canonical routines: loads claim, reconciliation, and 100-assertion verifier.
+[2026-12-01T10:42:13.585185Z] Static bootstrap plan is verified and ready for execution upon runtime authorization.

@@ -1,0 +1,102 @@
+================================================================================
+AGENTOPS PHASE 2.5 RUNTIME TEST HARNESS EXECUTION LOG
+Timestamp: 20261123_064010Z
+Invocation ID: inv-93cae28de3e7
+Overall Result: FAILED: Stage 2 Failed: Bootstrap provisioner failed (exit 1):
+Traceback (most recent call last):
+  File "C:\Users\Bhavani\Agent Op\agentops-platform\tests\db\bootstrap_test_db.py", line 502, in <module>
+    run_bootstrap_plan(dry_run=not args.execute)
+    ~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\Bhavani\Agent Op\agentops-platform\tests\db\bootstrap_test_db.py", line 426, in run_bootstrap_plan
+    conn = get_bootstrap_connection()
+  File "C:\Users\Bhavani\Agent Op\agentops-platform\tests\db\bootstrap_test_db.py", line 131, in get_bootstrap_connection
+    return psycopg.connect(
+           ~~~~~~~~~~~~~~~^
+        host=config["host"],
+        ^^^^^^^^^^^^^^^^^^^^
+    ...<5 lines>...
+        connect_timeout=10,
+        ^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "C:\Users\Bhavani\OneDrive\Desktop\Ask AI\backend\venv\Lib\site-packages\psycopg\connection.py", line 126, in connect
+    raise last_ex.with_traceback(None)
+psycopg.errors.ConnectionTimeout: connection timeout expired
+
+Ownership Lifecycle State: TEARDOWN_COMPLETED
+Teardown Successful: True
+================================================================================
+
+## 1. PRE-FLIGHT INSPECTION & OWNERSHIP VERIFICATION
+Port 54329 free; 0 conflicting resources under project 'agentops-test-harness'.
+
+## 2. CONTAINER STARTUP & HEALTHCHECK
+Compose Up Return Code: 0
+STDOUT:
+
+STDERR:
+ Network agentops-test-harness_agentops-test-net Creating 
+ Network agentops-test-harness_agentops-test-net Created 
+ Container agentops-test-harness-agentops-postgres-test-1 Creating 
+ Container agentops-test-harness-agentops-postgres-test-1 Created 
+ Container agentops-test-harness-agentops-postgres-test-1 Starting 
+ Container agentops-test-harness-agentops-postgres-test-1 Started 
+
+Healthcheck Status: healthy
+
+## 3. DATABASE BOOTSTRAP & VERIFIER (100 ASSERTIONS)
+Bootstrap Exit Code: 1
+STDOUT:
+[2026-11-23T06:40:28.184174Z] ================================================================================
+[2026-11-23T06:40:28.185747Z] AGENTOPS PHASE 2.5 — TEST DATABASE BOOTSTRAP PROVISIONER
+[2026-11-23T06:40:28.187120Z] ================================================================================
+[2026-11-23T06:40:28.188525Z] Target Configuration: 127.0.0.1:54329/agentops_test
+[2026-11-23T06:40:28.189559Z] Provisioning Mode: LIVE PROVISIONING
+[2026-11-23T06:40:28.202179Z] Canonical Contract Parsed: 14 blocks (185,946 characters) of verified SQL.
+[2026-11-23T06:40:28.203061Z] Live Execution: Initiating database connection (connect_timeout=10s)...
+[2026-11-23T06:40:38.741752Z] FATAL: Database connection failed (SQLSTATE: None): ConnectionTimeout: connection timeout expired
+
+STDERR:
+Traceback (most recent call last):
+  File "C:\Users\Bhavani\Agent Op\agentops-platform\tests\db\bootstrap_test_db.py", line 502, in <module>
+    run_bootstrap_plan(dry_run=not args.execute)
+    ~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\Bhavani\Agent Op\agentops-platform\tests\db\bootstrap_test_db.py", line 426, in run_bootstrap_plan
+    conn = get_bootstrap_connection()
+  File "C:\Users\Bhavani\Agent Op\agentops-platform\tests\db\bootstrap_test_db.py", line 131, in get_bootstrap_connection
+    return psycopg.connect(
+           ~~~~~~~~~~~~~~~^
+        host=config["host"],
+        ^^^^^^^^^^^^^^^^^^^^
+    ...<5 lines>...
+        connect_timeout=10,
+        ^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "C:\Users\Bhavani\OneDrive\Desktop\Ask AI\backend\venv\Lib\site-packages\psycopg\connection.py", line 126, in connect
+    raise last_ex.with_traceback(None)
+psycopg.errors.ConnectionTimeout: connection timeout expired
+
+
+## 4. TEST SUITE EXECUTION RESULTS
+## 5. DETERMINISTIC TEARDOWN DIAGNOSTICS
+Teardown Success: True
+Teardown State: TEARDOWN_COMPLETED
+Remaining Resources: []
+STDOUT:
+6f85a1ab5b88
+
+6f85a1ab5b88
+
+95453dee742f
+
+STDERR:
+
+
+
+
+## 6. CONCURRENCY EVIDENCE & FAIRNESS RECONCILIATION
+- Canonical Fairness Thresholds: Jain's Index J >= 0.85, Coefficient of Variation CV <= 0.2.
+- A zero deadlock-counter delta is evidence only for the observed isolated workload and measurement interval.
+- Jain's fairness index and coefficient of variation depend on the correct definition of eligible tenants and completed operations.
+- A 20-thread, 2,000-operation test cannot establish universal deadlock freedom, starvation freedom, or global tenant fairness.

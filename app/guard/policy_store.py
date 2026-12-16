@@ -1,0 +1,133 @@
+"""Per-tenant guard policy (deny / approval prefixes, regions). Env is the global default."""
+
+from __future__ import annotations
+
+import logging
+import os
+from dataclasses import dataclass
+from typing import Optional
+
+logger = logging.getLogger("agentops.guard.policy_store")
+
+
+def _prefixes(name: str, default: str = "") -> list[str]:
+    return [p.strip() for p in os.getenv(name, default).split(",") if p.strip()]
+
+
+@dataclass(frozen=True)
+class TenantGuardPolicy:
+    tenant_id: str
+    deny_prefixes: tuple[str, ...]
+    approval_required_prefixes: tuple[str, ...]
+    allowed_regions: tuple[str, ...]
+    source: str = "env"  # env | db
+
+
+def env_defaults() -> TenantGuardPolicy:
+    return TenantGuardPolicy(
+        tenant_id="*",
+        deny_prefixes=tuple(_prefixes("AGENTOPS_GUARD_DENY")),
+        approval_required_prefixes=tuple(
+            _prefixes("AGENTOPS_GUARD_REQUIRE_APPROVAL", "critical:")
+        ),
+        allowed_regions=tuple(
+            _prefixes("AGENTOPS_GUARD_ALLOWED_REGIONS", "us-east-1,eu-central-1")
+        ),
+        source="env",
+    )
+
+
+def get_tenant_policy(tenant_id: str) -> TenantGuardPolicy:
+    import sqlalchemy as sa
+
+    from app.db.session import tenant_session
+
+    defaults = env_defaults()
+    try:
+        with tenant_session(tenant_id) as session:
+            row = session.execute(
+                sa.text(
+                    """
+                    SELECT tenant_id, deny_prefixes, approval_required_prefixes, allowed_regions
+                    FROM public.tenant_guard_policies
+                    WHERE tenant_id = :t
+                    """
+                ),
+                {"t": tenant_id},
+            ).mappings().one_or_none()
+    except Exception:  # noqa: BLE001
+        logger.debug("tenant policy lookup unavailable", exc_info=True)
+        return TenantGuardPolicy(
+            tenant_id=tenant_id,
+            deny_prefixes=defaults.deny_prefixes,
+            approval_required_prefixes=defaults.approval_required_prefixes,
+            allowed_regions=defaults.allowed_regions,
+            source="env",
+        )
+    if row is None:
+        return TenantGuardPolicy(
+            tenant_id=tenant_id,
+            deny_prefixes=defaults.deny_prefixes,
+            approval_required_prefixes=defaults.approval_required_prefixes,
+            allowed_regions=defaults.allowed_regions,
+            source="env",
+        )
+    return TenantGuardPolicy(
+        tenant_id=str(row["tenant_id"]),
+        deny_prefixes=tuple(row["deny_prefixes"] or ()),
+        approval_required_prefixes=tuple(
+            row["approval_required_prefixes"] or defaults.approval_required_prefixes
+        ),
+        allowed_regions=tuple(row["allowed_regions"] or defaults.allowed_regions),
+        source="db",
+    )
+
+
+def upsert_tenant_policy(
+    tenant_id: str,
+    *,
+    deny_prefixes: list[str],
+    approval_required_prefixes: list[str],
+    allowed_regions: list[str],
+    updated_by: Optional[str] = None,
+) -> TenantGuardPolicy:
+    import sqlalchemy as sa
+
+    from app.db.session import tenant_session
+
+    deny = [p.strip() for p in deny_prefixes if p and p.strip()]
+    approval = [p.strip() for p in approval_required_prefixes if p and p.strip()] or ["critical:"]
+    regions = [p.strip() for p in allowed_regions if p and p.strip()] or [
+        "us-east-1",
+        "eu-central-1",
+    ]
+    with tenant_session(tenant_id) as session:
+        session.execute(
+            sa.text(
+                """
+                INSERT INTO public.tenant_guard_policies (
+                    tenant_id, deny_prefixes, approval_required_prefixes, allowed_regions, updated_by, updated_at
+                ) VALUES (:t, :deny, :approval, :regions, :by, now())
+                ON CONFLICT (tenant_id) DO UPDATE SET
+                    deny_prefixes = EXCLUDED.deny_prefixes,
+                    approval_required_prefixes = EXCLUDED.approval_required_prefixes,
+                    allowed_regions = EXCLUDED.allowed_regions,
+                    updated_by = EXCLUDED.updated_by,
+                    updated_at = now()
+                """
+            ),
+            {
+                "t": tenant_id,
+                "deny": deny,
+                "approval": approval,
+                "regions": regions,
+                "by": updated_by,
+            },
+        )
+    return TenantGuardPolicy(
+        tenant_id=tenant_id,
+        deny_prefixes=tuple(deny),
+        approval_required_prefixes=tuple(approval),
+        allowed_regions=tuple(regions),
+        source="db",
+    )

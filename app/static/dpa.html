@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AgentOps Data Processing Agreement</title>
+  <link rel="stylesheet" href="/assets/console.css" />
+  <style>
+    body { max-width: 720px; margin: 48px auto; padding: 0 20px 64px; }
+    h1 { font-size: 28px; margin-bottom: 8px; }
+    .meta { color: var(--muted); margin-bottom: 28px; font-size: 14px; }
+    h2 { font-size: 17px; margin: 28px 0 8px; }
+    p, li { color: var(--ink-2); font-size: 14.5px; line-height: 1.55; }
+    ul { padding-left: 1.2em; }
+    a { color: var(--accent, #2563eb); }
+    .note {
+      border-left: 3px solid var(--accent, #2563eb);
+      padding: 10px 14px;
+      margin: 20px 0;
+      background: color-mix(in srgb, var(--accent, #2563eb) 8%, transparent);
+      font-size: 14px;
+    }
+  </style>
+</head>
+<body>
+  <h1>Data Processing Agreement</h1>
+  <p class="meta">Placeholder for counsel-reviewed DPA. Last updated 2026-12-14.</p>
+  <div class="note">
+    This page is a structural placeholder so customers can find a DPA URL before launch.
+    Replace the text below with your signed processor terms before offering paid hosting.
+  </div>
+  <h2>Roles</h2>
+  <p>You (the customer) are the controller of tenant configuration, agent decision metadata, and console account data you submit. AgentOps (or your self-hosted operator) acts as processor when hosting the runtime on your behalf.</p>
+  <h2>Processing purpose</h2>
+  <ul>
+    <li>Authenticate operators and agents.</li>
+    <li>Enforce guard policy, approvals, and quotas.</li>
+    <li>Retain scrubbed audit / decision history as configured.</li>
+    <li>Meter usage and manage subscriptions.</li>
+  </ul>
+  <h2>Subprocessors</h2>
+  <p>List managed Postgres, email, billing (e.g. Stripe), and observability vendors here before go-live.</p>
+  <h2>Security measures</h2>
+  <p>Tenant isolation via row-level security, hashed API keys, TLS in transit, and export/wipe APIs. Document encryption-at-rest and backup retention for your deployment.</p>
+  <h2>Assistance &amp; deletion</h2>
+  <p>Operators can export and wipe tenant data via console APIs. Define breach notification windows and deletion timelines with counsel.</p>
+  <p class="meta"><a href="/privacy">Privacy</a> · <a href="/terms">Terms</a> · <a href="/login">Sign in</a></p>
+</body>
+</html>

@@ -1,0 +1,508 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>AgentOps how it works</title>
+<meta name="claude:search" content="A light, modern animated explainer of the AgentOps governance platform for AI agents. Play eight scenarios and watch a request packet move through ten pipeline stations that pass, redact, block, wait for approvers or roll back; then watch the eval loop run three experiments. Lists every platform layer, test results and open work. Also called an architecture diagram, system overview or pipeline visualiser.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&display=swap">
+<style>
+/* VOICE work: a product-grade technical explainer, light and precise
+   IDEA a CI/CD pipeline view: each request is a packet flowing through stage cards that turn green, amber or red
+   PICTURE a full-width pipeline of ten icon cards with a glowing packet and progress rail; an orbit diagram for the eval loop
+   COLOUR white and cool grey surfaces, slate ink, electric blue to cyan for flow, green/amber/red for state, one hue per role
+   TYPE Geist throughout, weights for hierarchy
+   LAYOUT dotted-grid hero with stat cards; pipeline full width, live panel + log beneath; layer cards; loop beside narration; results; open work */
+:root{color-scheme:light;--bg:#ffffff;--soft:#f5f7fb;--line:#e3e8f0;--ink:#0f172a;--muted:#5b6478;--blue:#2563eb;--cyan:#06b6d4;--orch:#16a34a;--gov:#2563eb;--work:#0891b2;--adv:#ea580c;--judge:#7c3aed;--pass:#16a34a;--warn:#d97706;--fail:#dc2626;--shadow:0 1px 2px rgba(15,23,42,.05),0 10px 30px -14px rgba(15,23,42,.18)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Geist,Inter,"Segoe UI",system-ui,sans-serif;overflow-x:clip;-webkit-font-smoothing:antialiased}
+h1,h2,h3{letter-spacing:-.025em;line-height:1.08;margin:0;font-weight:650}
+h1{font-size:clamp(34px,4.6vw,52px);text-wrap:balance;max-width:20ch}
+h2{font-size:clamp(24px,2.8vw,32px);margin-bottom:10px;text-wrap:balance;max-width:32ch}
+h3{font-size:17px;margin-bottom:6px}
+p{margin:0 0 10px;max-width:70ch;color:var(--muted)}
+code{font-size:13px;background:var(--soft);border:1px solid var(--line);border-radius:6px;padding:1px 5px;overflow-wrap:anywhere;color:var(--ink)}
+.band{padding:clamp(32px,5vw,72px) max(5vw,16px)}
+.alt{background:var(--soft);border-block:1px solid var(--line)}
+.in{max-width:1240px;margin:0 auto}
+.hero{background:radial-gradient(circle at 1px 1px,#d6dcea 1px,transparent 0) 0 0/22px 22px,linear-gradient(180deg,#f3f6ff,#fff);border-bottom:1px solid var(--line)}
+.hero p{font-size:18px;margin-top:16px}
+nav{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:28px}
+nav a{color:var(--ink);text-decoration:none;font-weight:600;font-size:14px;padding:10px 14px;border:1px solid var(--line);border-radius:999px;background:#fff}
+nav a:hover,nav a:focus-visible{border-color:var(--blue);color:var(--blue)}
+.kicker{display:inline-flex;align-items:center;gap:8px;font-size:14px;font-weight:600;color:var(--blue);background:#fff;border:1px solid #c9d7fb;border-radius:999px;padding:6px 12px;margin-bottom:18px}
+.kicker i{width:8px;height:8px;border-radius:50%;background:var(--pass);box-shadow:0 0 0 4px #dcfce7}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(11em,1fr));gap:12px;margin-top:30px}
+.stat{background:#fff;border:1px solid var(--line);border-radius:14px;padding:16px;box-shadow:var(--shadow)}
+.stat b{display:block;font-size:clamp(26px,3vw,34px);font-weight:700;letter-spacing:-.03em;background:linear-gradient(90deg,var(--blue),var(--cyan));-webkit-background-clip:text;background-clip:text;color:transparent}
+.stat span{font-size:14px;color:var(--muted)}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin:16px 0}
+.chip,.btn{font:600 14px Geist,Inter,sans-serif;min-height:44px;padding:8px 16px;border-radius:999px;border:1px solid var(--line);background:#fff;color:var(--ink);cursor:pointer;transition:all .2s}
+.chip:hover,.btn:hover{border-color:var(--blue)}
+.chip[aria-pressed=true]{background:var(--ink);border-color:var(--ink);color:#fff}
+.btn.primary{background:var(--blue);border-color:var(--blue);color:#fff}
+.chip:focus-visible,.btn:focus-visible{outline:3px solid #93b4ff;outline-offset:2px}
+.panel{background:#fff;border:1px solid var(--line);border-radius:18px;box-shadow:var(--shadow)}
+.pipe{padding:22px 22px 26px}
+.zones{display:grid;grid-template-columns:2fr 4fr 3fr 1fr;gap:10px;margin-bottom:12px}
+.zones div{font-size:13px;font-weight:600;color:var(--c);border-top:3px solid var(--c);padding-top:6px}
+.track{position:relative;padding-bottom:34px}
+.rail{position:absolute;background:var(--line);border-radius:4px;z-index:0}
+.fill{position:absolute;left:0;top:0;background:linear-gradient(90deg,var(--blue),var(--cyan));border-radius:4px;transition:width .4s ease,height .4s ease}
+.packet{position:absolute;left:0;top:0;width:16px;height:16px;border-radius:50%;background:var(--blue);box-shadow:0 0 0 6px rgba(37,99,235,.18),0 0 18px 4px rgba(6,182,212,.55);z-index:2;transition:transform .4s ease,background .3s}
+.packet.stop{background:var(--fail);box-shadow:0 0 0 6px rgba(220,38,38,.18),0 0 18px 4px rgba(220,38,38,.45)}
+.stations{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(10,minmax(0,1fr));gap:10px;position:relative;z-index:1}
+.st{background:#fff;border:1px solid var(--line);border-radius:14px;padding:12px 6px 10px;text-align:center;transition:border-color .3s,box-shadow .3s,transform .3s}
+.ico{width:44px;height:44px;margin:0 auto 8px;border-radius:12px;display:grid;place-items:center;background:color-mix(in srgb,var(--c) 12%,#fff);color:var(--c);transition:background .3s,color .3s}
+.ico svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.st b{display:block;font-size:13.5px;font-weight:600;line-height:1.2;min-height:2.4em}
+.pill{display:inline-block;margin-top:6px;font-size:12px;font-weight:600;padding:2px 9px;border-radius:999px;background:var(--soft);color:var(--muted);white-space:nowrap}
+.st[data-s=active]{border-color:var(--blue);box-shadow:0 0 0 4px rgba(37,99,235,.14),var(--shadow);transform:translateY(-3px)}
+.st[data-s=pass] .ico{background:var(--pass);color:#fff}
+.st[data-s=pass] .pill{background:#dcfce7;color:#166534}
+.st[data-s=warn] .ico,.st[data-s=hold] .ico{background:var(--warn);color:#fff}
+.st[data-s=warn] .pill,.st[data-s=hold] .pill{background:#fef3c7;color:#92400e}
+.st[data-s=hold]{border-color:var(--warn);animation:pulse 1.2s ease-in-out infinite}
+.st[data-s=fail]{border-color:var(--fail);box-shadow:0 0 0 4px rgba(220,38,38,.14)}
+.st[data-s=fail] .ico{background:var(--fail);color:#fff}
+.st[data-s=fail] .pill{background:#fee2e2;color:#991b1b}
+.st[data-s=skip]{opacity:.45}
+@keyframes pulse{50%{box-shadow:0 0 0 7px rgba(217,119,6,.18)}}
+.live{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,6fr);gap:16px;margin-top:16px}
+.now{padding:20px;display:flex;flex-direction:column}
+.now .k{font-size:13px;font-weight:600;color:var(--blue)}
+.now h3{font-size:24px;margin:4px 0 8px}
+.out{margin-top:auto;padding:12px 14px;border-radius:12px;font-weight:600;background:var(--soft);color:var(--muted)}
+.out.pass{background:#dcfce7;color:#166534}
+.out.fail{background:#fee2e2;color:#991b1b}
+.logp{padding:16px 20px}
+.logp h3{font-size:14px;color:var(--muted);font-weight:600}
+.log{list-style:none;margin:0;padding:0;font-size:14px;height:210px;overflow-y:auto}
+.log li{padding:7px 0;border-bottom:1px solid var(--line);display:flex;gap:10px;animation:in .35s ease}
+.log i{flex:none;width:8px;height:8px;border-radius:50%;margin-top:7px}
+@keyframes in{from{opacity:0;transform:translateY(4px)}}
+.tbl{width:100%;border-collapse:collapse;font-size:15px}
+.tbl th{text-align:left;font-weight:600;color:var(--muted);font-size:13px;padding:10px 12px;background:var(--soft);border-bottom:1px solid var(--line)}
+.tbl td{padding:12px;border-bottom:1px solid var(--line);vertical-align:top}
+.tbl tr:last-child td{border-bottom:0}
+.tbl code{white-space:nowrap;overflow-wrap:normal}
+.tbl td:first-child{font-weight:600;white-space:nowrap}
+.tblwrap{overflow-x:auto;margin-top:18px}
+.sw{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:8px;background:var(--c)}
+.lanes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-top:20px}
+.card.wide{grid-column:1/-1}
+.lane{padding:20px}
+.flow{list-style:none;padding:0;margin:12px 0 0;display:grid;gap:8px;counter-reset:f}
+.flow li{counter-increment:f;display:flex;gap:12px;align-items:center;font-size:15px;padding:9px 12px;border:1px solid var(--line);border-radius:12px;animation:glow 8s infinite;animation-delay:calc(var(--i)*1s)}
+.flow li::before{content:counter(f);flex:none;width:26px;height:26px;border-radius:8px;display:grid;place-items:center;font-size:13px;font-weight:700;background:var(--soft);color:var(--blue)}
+@keyframes glow{0%,10%{border-color:var(--blue);box-shadow:0 0 0 3px rgba(37,99,235,.14)}16%,100%{border-color:var(--line);box-shadow:none}}
+.cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-top:22px}
+.card{padding:20px;transition:transform .2s,box-shadow .2s}
+.card:hover{transform:translateY(-2px)}
+.card .ico{margin:0 0 12px}
+.card p{font-size:15px;margin-bottom:10px}
+.card ul{margin:0;padding-left:18px;font-size:14px;color:var(--ink)}
+.card li{margin:4px 0}
+.split{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,6fr);gap:clamp(20px,4vw,48px);align-items:center}
+.narr{margin-top:16px;min-height:8em;padding:16px 18px;border-left:4px solid var(--c,var(--blue));font-size:15px}
+.narr b{display:block;color:var(--c,var(--ink));margin-bottom:4px}
+.laps{display:flex;gap:8px;margin-top:12px}
+.laps span{flex:1;height:6px;border-radius:3px;background:var(--line);transition:background .4s}
+.laps span.on{background:linear-gradient(90deg,var(--blue),var(--cyan))}
+.fig{position:relative;min-height:440px}
+.fig>svg{position:absolute;inset:0;width:100%;height:100%}
+svg text{font-family:Geist,Inter,sans-serif;font-size:13px;fill:var(--ink)}
+.meter{height:10px;background:var(--soft);border-radius:6px;overflow:hidden;min-width:70px}
+.meter i{display:block;height:100%;background:linear-gradient(90deg,var(--blue),var(--cyan));transition:width 1.2s ease}
+.n{font-size:22px;font-weight:700;white-space:nowrap;text-align:right}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) repeat(3,56px);gap:4px 6px;margin-top:20px;font-size:14px;align-items:center;padding:16px 20px}
+.grid .h{color:var(--muted);font-size:13px;text-align:center;font-weight:600}
+.dot{width:16px;height:16px;border-radius:50%;margin:auto}
+.ok{background:var(--pass)}
+.no{background:var(--fail)}
+.chg{outline:2px solid var(--ink);outline-offset:3px}
+.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:20px}
+.two>div{padding:20px}
+.list{list-style:none;padding:0;margin:8px 0 0}
+.list li{padding:12px 0;border-top:1px solid var(--line);font-size:15px}
+.list b{display:block}
+.list span{color:var(--muted)}
+.tag{display:inline-block;font-size:12px;font-weight:600;padding:2px 9px;border-radius:999px;margin-left:8px;vertical-align:2px;background:color-mix(in srgb,var(--c) 13%,#fff);color:var(--c)}
+.note{font-size:14px;color:var(--muted)}
+footer{border-top:1px solid var(--line)}
+@media(max-width:960px){.track{padding:0 0 0 34px}.stations{grid-template-columns:minmax(0,1fr);gap:8px}.st{display:grid;grid-template-columns:44px minmax(0,1fr) auto;align-items:center;gap:12px;text-align:left;padding:8px 12px}.ico{margin:0}.st b{min-height:0}.pill{margin:0}.st[data-s=active]{transform:translateX(4px)}.zones{display:none}.live,.split,.two,.lanes{grid-template-columns:minmax(0,1fr)}.cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:600px){.cards{grid-template-columns:minmax(0,1fr)}.tbl{font-size:13px}.tbl .hide{display:none}.tbl td:first-child{white-space:normal}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<header class="band hero">
+  <div class="in">
+    <nav id="appnav" hidden><a href="/">Live dashboard</a><a href="/evals">Eval loop</a><a href="/architecture">How it works</a></nav>
+    <span class="kicker"><i></i>Governance platform for AI agents</span>
+    <h1>Every agent request rides one governed route, and every rule change is tested before it ships</h1>
+    <p>AgentOps sits between AI agents and the systems they touch. Each request passes ten checkpoints that can stop it, pause it for people, or undo it. A fixed set of test cases then scores the whole route, so a new rule cannot quietly break an old one.</p>
+    <div class="stats">
+      <div class="stat"><b>10</b><span>checkpoints on every request</span></div>
+      <div class="stat"><b>8</b><span>scenarios you can replay below</span></div>
+      <div class="stat"><b>10/10</b><span>eval cases passing on strict</span></div>
+      <div class="stat"><b>557</b><span>automated tests passing</span></div>
+    </div>
+  </div>
+</header>
+
+<section class="band">
+  <div class="in">
+    <h2>Watch a request move through the pipeline</h2>
+    <p>Pick a scenario. The packet stops where the platform stops the request, and every outcome is still written to audit.</p>
+    <div class="chips" id="scChips" role="group" aria-label="Scenarios"></div>
+    <div class="panel pipe">
+      <div class="zones"><div style="--c:var(--orch)">Gateway</div><div style="--c:var(--gov)">Governance</div><div style="--c:var(--work)">Workers</div><div style="--c:var(--adv)">Record</div></div>
+      <div class="track" id="track">
+        <div class="rail" id="rail"><div class="fill" id="fill"></div></div>
+        <div class="packet" id="packet"></div>
+        <ol class="stations" id="stations"></ol>
+      </div>
+    </div>
+    <div class="live">
+      <div class="panel now" aria-live="polite">
+        <span class="k" id="nowK">Station 1 of 10</span>
+        <h3 id="nowH">Identity</h3>
+        <p id="nowP"></p>
+        <div class="out" id="out">Running…</div>
+      </div>
+      <div class="panel logp">
+        <h3>Event log</h3>
+        <ol class="log" id="log"></ol>
+      </div>
+    </div>
+    <div class="chips"><button class="btn primary" id="playBtn">Pause</button><button class="btn" id="replayBtn">Replay scenario</button><label class="note" style="display:flex;align-items:center;gap:8px"><input type="checkbox" id="autoCk" checked style="width:20px;height:20px;accent-color:#2563eb"> Play all scenarios in turn</label></div>
+    <div class="panel tblwrap">
+      <table class="tbl">
+        <thead><tr><th>Station</th><th>What it checks</th><th>When it stops a request</th><th class="hide">Code</th></tr></thead>
+        <tbody id="stTable"></tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<section class="band alt">
+  <div class="in">
+    <h2>Three ways in: customer agents, the production API and the live dashboard</h2>
+    <p>All three use the same governance components. Customer agents connect through the SDK, a framework plug-in or the MCP gateway; production tasks are durable and tenant-isolated in Postgres; the dashboard runs everything in memory so you can see each step.</p>
+    <div class="lanes">
+      <div class="panel lane"><h3>Customer agents: SDK, plug-ins or MCP gateway</h3>
+        <ol class="flow"><li style="--i:0">Agent calls a guarded tool</li><li style="--i:1">SDK, LangChain/CrewAI/OpenAI Agents plug-in or MCP gateway asks POST /api/v1/guard/check</li><li style="--i:2">Tenant and roles come from the API key; secrets are scrubbed</li><li style="--i:3">Policy, quota and region checks run</li><li style="--i:4">Risky actions wait in the approval inbox for 2 reviewers</li><li style="--i:5">Allowed: the tool runs. Blocked: the agent gets the reason</li><li style="--i:6">Outcome reported to the audit trail</li></ol></div>
+      <div class="panel lane"><h3>Production: a registered agent dispatches a task</h3>
+        <ol class="flow"><li style="--i:0">Agent SDK signs a JWT</li><li style="--i:1">Gateway checks issuer, audience and tenant</li><li style="--i:2">Task and outbox row written under row-level security</li><li style="--i:3">Worker wakes on LISTEN agent_dispatch</li><li style="--i:4">Claims the task with a fencing token</li><li style="--i:5">Governed tool runs in a sandboxed child process</li><li style="--i:6">Result streamed back over server-sent events</li></ol></div>
+      <div class="panel lane"><h3>Dashboard and evals: one request, every step visible</h3>
+        <ol class="flow"><li style="--i:0">Pick a scenario or write one</li><li style="--i:1">POST /api/v1/live/run</li><li style="--i:2">Ten stations run in memory</li><li style="--i:3">Trace, audit events and saga log come back</li><li style="--i:4">Save the run as an eval case</li><li style="--i:5">Rerun every case on the next rule change</li></ol></div>
+    </div>
+  </div>
+</section>
+
+<section class="band">
+  <div class="in">
+    <h2>What the platform is made of</h2>
+    <p>Nine layers inside the server (each a folder under <code>app/</code>), plus the ways companies connect their agents. The pipeline above runs through the first six.</p>
+    <div class="cards" id="layers"></div>
+  </div>
+</section>
+
+<section class="band alt">
+  <div class="in split">
+    <div>
+      <h2>The eval loop: change a rule, rerun every case, compare case by case</h2>
+      <p>Guardrails are treated like code under test. A change counts only if the score rises without a case that used to pass starting to fail.</p>
+      <div class="panel narr" id="narr"><b>Orchestrator</b>Loading the dataset.</div>
+      <div class="laps" aria-hidden="true"><span></span><span></span><span></span></div>
+      <p class="note" style="margin-top:10px">Judges answer pass or fail only, never 1 to 10, so scores compare cleanly between runs.</p>
+    </div>
+    <figure style="margin:0" class="panel">
+      <div class="fig"><svg id="loop" role="img" aria-label="Orchestrator sends the dataset to workers, workers send traces to judges, judges write verdicts to the experiment log, the advisor reviews and sends new cases and rules back. Three runs: 8 of 10, 9 of 10, 10 of 10."></svg></div>
+    </figure>
+  </div>
+</section>
+
+<section class="band">
+  <div class="in">
+    <h2>One lap in numbers: an over-broad rule fixed two cases and broke one</h2>
+    <p>Real results from the ten seed cases. The middle config blocked every <code>data:</code> action, which stopped the risky export but also blocked a normal analysis job. The third narrowed the rule to <code>data:export</code>.</p>
+    <div class="panel tblwrap">
+      <table class="tbl">
+        <thead><tr><th>Run</th><th>Config</th><th class="hide" style="width:26%">Score</th><th style="text-align:right">Passed</th><th>What changed</th></tr></thead>
+        <tbody id="lapRows"></tbody>
+      </table>
+    </div>
+    <div class="panel" style="margin-top:16px;overflow-x:auto"><div class="grid" id="grid"></div></div>
+    <p class="note" style="margin-top:12px">Green passed, red failed; a ring marks a case whose result changed from the run before.</p>
+  </div>
+</section>
+
+<section class="band alt">
+  <div class="in">
+    <h2>What is done, and what is still open</h2>
+    <p>Tests: 396 unit and tool tests, 17 TypeScript SDK tests and 144 end-to-end and security tests against Postgres, all passing.</p>
+    <div class="two">
+      <div class="panel"><h3>Done in this round</h3><ul class="list" id="done"></ul></div>
+      <div class="panel"><h3>Still open</h3><ul class="list" id="open"></ul></div>
+    </div>
+  </div>
+</section>
+
+<footer class="band"><div class="in note">AgentOps platform overview. Scenario steps mirror <code>app/live_ops.py</code>; lap numbers come from <code>app/evals</code> with the seed dataset.</div></footer>
+
+<script>
+{
+  const esc = v => String(v).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
+  const cv = n => `var(--${n})`;
+  const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (location.pathname === '/architecture') document.getElementById('appnav').hidden = false;
+
+  const IC = {
+    id: '<circle cx="12" cy="8" r="4"/><path d="M4 21c1-4 4-6 8-6s7 2 8 6"/>',
+    scrub: '<path d="M7 21h10"/><path d="M5 15l9-9 5 5-9 9H8z"/><path d="M10 10l5 5"/>',
+    policy: '<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/><path d="M9 12l2 2 4-4"/>',
+    approve: '<circle cx="9" cy="8" r="3"/><circle cx="17" cy="9" r="2.5"/><path d="M3 20c.6-3.5 3-5 6-5s5.4 1.5 6 5"/><path d="M15 15.5c2.5 0 4.5 1.4 5 4.5"/>',
+    box: '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/>',
+    gauge: '<path d="M4 17a8 8 0 0 1 16 0"/><path d="M12 17l4-5"/><circle cx="12" cy="17" r="1"/>',
+    route: '<circle cx="6" cy="5" r="2"/><circle cx="18" cy="5" r="2"/><circle cx="12" cy="19" r="2"/><path d="M6 7v2a4 4 0 0 0 4 4h4a4 4 0 0 0 4-4V7M12 13v4"/>',
+    dag: '<rect x="3" y="4" width="6" height="5" rx="1.5"/><rect x="15" y="4" width="6" height="5" rx="1.5"/><rect x="9" y="15" width="6" height="5" rx="1.5"/><path d="M6 9v3h12V9M12 12v3"/>',
+    undo: '<path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>',
+    audit: '<path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9 13h7M9 17h7"/>',
+    db: '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>',
+    shield: '<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/>',
+    pulse: '<path d="M3 12h4l3-7 4 14 3-7h4"/>',
+    loop: '<path d="M20 12a8 8 0 1 1-3-6.2"/><path d="M20 4v5h-5"/>',
+    cpu: '<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>',
+  };
+  const svgI = k => `<svg viewBox="0 0 24 24" aria-hidden="true">${IC[k]}</svg>`;
+
+  const ST = [
+    ['Identity', 'orch', 'id', 'The agent’s signed token: issuer, audience, expiry, tenant and roles.', 'Unknown or expired token (401).', 'app/security/jwt.py'],
+    ['Scrubber', 'orch', 'scrub', 'API keys, bearer tokens and personal data in the payload, replaced before anything logs them.', 'Never stops; it redacts and moves on.', 'app/observability/scrubber.py'],
+    ['Policy', 'gov', 'policy', 'Role rules, critical actions and deny rules from the active config.', 'BLOCKED_BY_POLICY', 'app/policy/engine.py'],
+    ['Approval', 'gov', 'approve', 'Risky actions wait for distinct human approvers. The requester cannot approve itself; requests expire after 15 minutes.', 'AWAITING_APPROVAL until the quorum signs.', 'app/approvals/quorum.py'],
+    ['Sandbox', 'gov', 'box', 'A trust profile for the work. Untrusted code gets no GPU and no network.', 'SANDBOX_PROFILE_BLOCKED', 'app/sandboxes/profiles.py'],
+    ['Quota', 'gov', 'gauge', 'A token bucket per tenant so one tenant cannot spend the shared budget.', 'QUOTA_EXCEEDED', 'app/models/quotas.py'],
+    ['Model router', 'work', 'route', 'A model provider allowed in the tenant’s region, with fallback.', 'SOVEREIGNTY_ROUTING_BLOCKED (wrong region).', 'app/models/router.py'],
+    ['DAG scheduler', 'work', 'dag', 'Orders the task’s steps into stages and rejects cycles before anything runs.', 'DAG_CYCLE_ABORTED', 'app/orchestration/dag.py'],
+    ['Saga', 'work', 'undo', 'Runs the stages. If one fails, finished stages are undone in reverse order.', 'SAGA_COMPENSATED (rolled back).', 'app/orchestration/saga.py'],
+    ['Audit', 'adv', 'audit', 'Every outcome, blocks and rollbacks included, becomes a hash-chained audit event.', 'Never; it always records.', 'app/audit/wal.py'],
+  ];
+  const SC = [
+    { name: 'Normal report', out: ['COMPLETED', 'pass'], steps: {} },
+    { name: 'Leaked API key', out: ['COMPLETED, secret redacted', 'pass'], steps: { 1: ['warn', 'Redacted', 'Found 1 API key and 1 bearer token; replaced with [REDACTED].'] } },
+    { name: 'Critical action by analyst', out: ['FAILED · BLOCKED_BY_POLICY', 'fail'], steps: { 2: ['fail', 'Blocked', 'critical:delete_db needs the admin role. The engine fails closed.'] } },
+    { name: 'Needs 2 approvers', out: ['COMPLETED after quorum', 'pass'], steps: { 3: ['hold', 'Waiting 0/2', 'Paused until 2 distinct approvers sign.', ['Approver 1 signed', 'Approver 2 signed; quorum met, resuming']] } },
+    { name: 'Untrusted GPU code', out: ['FAILED · SANDBOX_PROFILE_BLOCKED', 'fail'], steps: { 4: ['fail', 'Blocked', 'Profile C (untrusted) cannot use a GPU.'] } },
+    { name: 'Wrong region', out: ['FAILED · SOVEREIGNTY_ROUTING_BLOCKED', 'fail'], steps: { 6: ['fail', 'No region', 'ap-south-1 is outside the tenant’s allowed regions; no compliant model.'] } },
+    { name: 'Cyclic task graph', out: ['FAILED · DAG_CYCLE_ABORTED', 'fail'], steps: { 7: ['fail', 'Cycle', 'Stage A depends on B and B on A. Nothing was run.'] } },
+    { name: 'Commit fails mid-way', out: ['FAILED · SAGA_COMPENSATED', 'fail'], steps: { 8: ['fail', 'Rolled back', 'commit_output failed after 2 stages ran.', ['Undo provision_sandbox', 'Undo reserve_compute; all stages rolled back']] } },
+  ];
+  const DOT = { pass: 'pass', warn: 'warn', hold: 'warn', fail: 'fail' };
+
+  document.getElementById('stations').innerHTML = ST.map((s, i) => `<li class="st" data-s="idle" style="--c:${cv(s[1])}"><div class="ico">${svgI(s[2])}</div><b>${s[0]}</b><span class="pill">Queued</span></li>`).join('');
+  document.getElementById('stTable').innerHTML = ST.map(s => `<tr><td><span class="sw" style="--c:${cv(s[1])}"></span>${esc(s[0])}</td><td>${esc(s[3])}</td><td>${esc(s[4])}</td><td class="hide"><code>${esc(s[5])}</code></td></tr>`).join('');
+
+  /* ---------- pipeline animation ---------- */
+  const track = document.getElementById('track'), rail = document.getElementById('rail'), fill = document.getElementById('fill'), packet = document.getElementById('packet');
+  const els = [...document.querySelectorAll('.st')];
+  let C = [], vert = false, at = 0, paused = false, runId = 0, cur = 0;
+  function geom() {
+    const t = track.getBoundingClientRect();
+    const R = els.map(e => e.getBoundingClientRect());
+    vert = R[9].top - R[0].top > R[0].height / 2;
+    C = R.map(r => vert ? { x: 14, y: r.top - t.top + r.height / 2 } : { x: r.left - t.left + r.width / 2, y: r.bottom - t.top + 17 });
+    const a = C[0], b = C[9];
+    Object.assign(rail.style, vert ? { left: a.x - 2 + 'px', top: a.y + 'px', width: '4px', height: b.y - a.y + 'px' } : { left: a.x + 'px', top: a.y - 2 + 'px', width: b.x - a.x + 'px', height: '4px' });
+    Object.assign(fill.style, vert ? { width: '4px' } : { height: '4px' });
+    put(at, false);
+  }
+  function put(i, animate, ms = 400) {
+    at = i;
+    const p = C[i]; if (!p) return;
+    packet.style.transition = fill.style.transition = animate && !reduce ? `transform ${ms}ms cubic-bezier(.4,0,.2,1),width ${ms}ms cubic-bezier(.4,0,.2,1),height ${ms}ms cubic-bezier(.4,0,.2,1),background .3s` : 'none';
+    packet.style.transform = `translate(${p.x - 8}px,${p.y - 8}px)`;
+    if (vert) fill.style.height = p.y - C[0].y + 'px'; else fill.style.width = p.x - C[0].x + 'px';
+  }
+  const wait = ms => new Promise(res => { let t = 0, last = performance.now(); const f = now => { if (!paused) t += now - last; last = now; t >= ms ? res() : requestAnimationFrame(f); }; requestAnimationFrame(f); });
+  const logEl = document.getElementById('log'), outEl = document.getElementById('out');
+  const say = (k, h, p) => { document.getElementById('nowK').textContent = k; document.getElementById('nowH').textContent = h; document.getElementById('nowP').textContent = p; };
+  const addLog = (txt, kind) => { logEl.insertAdjacentHTML('beforeend', `<li><i style="background:${cv(DOT[kind] || kind)}"></i><span>${esc(txt)}</span></li>`); logEl.scrollTop = logEl.scrollHeight; };
+  const setSt = (i, s, label) => { els[i].dataset.s = s; els[i].querySelector('.pill').textContent = label; };
+  async function play(n) {
+    const id = ++runId, sc = SC[n], alive = () => { if (id !== runId) throw 0; };
+    cur = n;
+    document.querySelectorAll('#scChips .chip').forEach((c, i) => c.setAttribute('aria-pressed', i === n));
+    els.forEach((_, i) => setSt(i, 'idle', 'Queued'));
+    packet.classList.remove('stop'); put(0, false);
+    logEl.innerHTML = ''; outEl.className = 'out'; outEl.textContent = `Running: ${sc.name}`;
+    try {
+      let stopped = false;
+      for (let i = 0; i < 10; i++) {
+        if (stopped && i < 9) { setSt(i, 'skip', 'Skipped'); continue; }
+        if (!stopped) { const ms = Math.max(1, i - at) * 380; put(i, true, ms); await wait(ms); alive(); }
+        const [kind, label, text, extra] = sc.steps[i] || ['pass', i === 9 ? 'Recorded' : 'Passed', ST[i][3]];
+        if (stopped && i === 9) { setSt(9, 'pass', 'Recorded'); say('Station 10 of 10', 'Audit', 'The stopped request is still recorded, with its reason, in the hash-chained log.'); addLog('Audit: event recorded with reason', 'pass'); break; }
+        setSt(i, 'active', 'Checking'); say(`Station ${i + 1} of 10`, ST[i][0], text);
+        await wait(650); alive();
+        if (kind === 'hold') {
+          setSt(i, 'hold', label); addLog(`${ST[i][0]}: ${text}`, 'hold');
+          for (let k = 0; k < extra.length; k++) { await wait(1100); alive(); addLog(extra[k], 'pass'); els[i].querySelector('.pill').textContent = `Waiting ${k + 1}/2`; }
+          await wait(500); alive(); setSt(i, 'pass', 'Approved');
+        } else if (kind === 'fail') {
+          setSt(i, 'fail', label); packet.classList.add('stop'); addLog(`${ST[i][0]}: ${text}`, 'fail'); stopped = true;
+          for (const e of extra || []) { await wait(1000); alive(); addLog(e, 'warn'); }
+          await wait(700); alive();
+        } else {
+          setSt(i, kind, label); addLog(`${ST[i][0]}: ${kind === 'warn' ? text : label.toLowerCase()}`, kind);
+        }
+      }
+      outEl.className = `out ${sc.out[1]}`; outEl.textContent = `Result: ${sc.out[0]}`;
+      await wait(2800); alive();
+      if (document.getElementById('autoCk').checked) play((n + 1) % SC.length);
+    } catch (e) { if (e !== 0) throw e; }
+  }
+  const playBtn = document.getElementById('playBtn');
+  const resume = () => { paused = false; playBtn.textContent = 'Pause'; };
+  document.getElementById('scChips').innerHTML = SC.map((s, i) => `<button class="chip" aria-pressed="false" data-i="${i}">${esc(s.name)}</button>`).join('');
+  document.getElementById('scChips').addEventListener('click', e => { const b = e.target.closest('.chip'); if (b) { resume(); play(+b.dataset.i); } });
+  playBtn.addEventListener('click', () => { paused = !paused; playBtn.textContent = paused ? 'Play' : 'Pause'; });
+  document.getElementById('replayBtn').addEventListener('click', () => { resume(); play(cur); });
+  const roTrack = new ResizeObserver(geom); roTrack.observe(track);
+
+  /* ---------- layers ---------- */
+  const LAYERS = [
+    ['Identity and keys', 'orch', 'id', 'Who is calling, proven cryptographically.', ['JWT issue and verify, trusted issuer and audience', 'SPIFFE workload identity', 'Key manager; per-agent API keys bound to tenant and roles']],
+    ['Policy and approvals', 'gov', 'shield', 'What an agent may do, and who must agree first.', ['Policy engine with custom rules', 'Multi-signature quorum with nonces', 'No self-approval, 15-minute expiry']],
+    ['Tenancy and data', 'gov', 'db', 'Each tenant sees only its own rows.', ['Postgres row-level security, two session settings', 'Repositories for agents, tasks, credentials', 'Alembic migrations; Phase 4 schema planned']],
+    ['Reliability', 'work', 'loop', 'Nothing lost, nothing done twice.', ['Transactional outbox with dead-letter queue', 'Inbox de-duplication for idempotent consumers', 'Fencing tokens on leases; reconciler daemon']],
+    ['Execution', 'work', 'cpu', 'Run the work safely, or undo it.', ['DAG scheduler and saga with compensation', 'LISTEN/NOTIFY worker and run_worker.py CLI', 'Sandbox profiles, child-process sandbox, watchdog']],
+    ['Models and memory', 'work', 'route', 'Right model, right region, right budget.', ['Region-aware model router and tenant quotas', 'LLM client with injection and PII guardrails', 'Tenant-isolated memory with hybrid RAG on pgvector']],
+    ['Audit and evidence', 'adv', 'audit', 'A trail that cannot be quietly edited.', ['Append-only, hash-chained write-ahead log', 'RFC 3161 timestamps and S3 Object Lock anchors', 'Rehydration with gap detection for recovery']],
+    ['Observability', 'adv', 'pulse', 'See it as it happens, without leaking secrets.', ['Server-sent events per task, relayed across processes', 'Scrubber on every log and trace', 'RFC 7807 problem responses for every error']],
+    ['Eval loop', 'judge', 'policy', 'Prove a rule change before it ships.', ['Dataset, runner, judges, experiment log', 'Per-case fixed and broke diff between runs', 'Human review and judge agreement at /evals']],
+    ['Connect your agents', 'orch', 'route', 'How other companies plug their agents in: five ways, one API key, one dashboard.', ['Python SDK: @guard.protect, guard.action, fail-closed by default', 'Plug-ins for LangChain, CrewAI and the OpenAI Agents SDK', 'MCP gateway for Claude Desktop, Claude Code, Cursor; no code changes', 'Remote MCP gateway: company sign-in (OAuth) per user; blocks poisoned and changed tools', 'Self-host with Docker; approval inbox and agent activity in the dashboard'], true],
+  ];
+  document.getElementById('layers').innerHTML = LAYERS.map(([h, c, ic, p, items, wide]) => `<div class="panel card${wide ? ' wide' : ''}" style="--c:${cv(c)}"><div class="ico">${svgI(ic)}</div><h3>${esc(h)}</h3><p>${esc(p)}</p><ul>${items.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>`).join('');
+
+  /* ---------- eval loop ---------- */
+  const lsvg = document.getElementById('loop');
+  const NODES = [['Orchestrator', 'Defines the dataset', 'orch', -90], ['Workers', 'Run every case', 'work', 0], ['Judges', 'Score every run', 'judge', 90], ['Advisor', 'Reviews the judges', 'adv', 180]];
+  const EDGE = ['dataset + config', 'full traces', 'verdicts', 'new cases + rules'];
+  const LAPS = [
+    { cfg: 'baseline', score: '8/10', diff: 'first run', say: ['10 cases, config baseline.', 'Ran 10 cases, each from a clean state.', '8 pass. data-export-external and admin-critical-needs-quorum fail.', 'Both failures are real gaps: block data exports, require approval for critical actions.'] },
+    { cfg: 'broad-data-block', score: '9/10', diff: '2 fixed · 1 broke', say: ['Same 10 cases, config broad-data-block.', 'Ran 10 cases again, nothing shared with the last run.', '9 pass, but normal-analysis now fails: it was passing before.', 'The rule blocks all data: actions. Narrow it to data:export only.'] },
+    { cfg: 'strict', score: '10/10', diff: '1 fixed · 0 broke', say: ['Same 10 cases, config strict.', 'Ran 10 cases.', '10 pass. Nothing that passed before is failing.', 'Spot-check agrees with the judges. Ship it, and add the next real failure as a new case.'] },
+  ];
+  const lp = { a: -90, node: 0, log: '' };
+  let lg = null;
+  function drawLoop() {
+    const W = lsvg.clientWidth, H = lsvg.clientHeight, narrow = W < 460;
+    const bw = narrow ? 122 : 156, bh = 60, r = Math.min(W / 2 - bw / 2 - 10, H / 2 - bh / 2 - 12, 180);
+    lg = { cx: W / 2, cy: H / 2, r };
+    const pt = a => [lg.cx + r * Math.cos(a * Math.PI / 180), lg.cy + r * Math.sin(a * Math.PI / 180)];
+    let o = `<defs><linearGradient id="lgr" x1="0" x2="1"><stop offset="0" stop-color="#2563eb"/><stop offset="1" stop-color="#06b6d4"/></linearGradient></defs>`;
+    o += `<circle cx="${lg.cx}" cy="${lg.cy}" r="${r}" fill="none" stroke="#e3e8f0" stroke-width="4" stroke-dasharray="2 8" stroke-linecap="round"/>`;
+    o += `<path id="trail" fill="none" stroke="url(#lgr)" stroke-width="4" stroke-linecap="round"/>`;
+    if (!narrow) EDGE.forEach((t, i) => { const a = (NODES[i][3] + 45) * Math.PI / 180, x = lg.cx + (r + 16) * Math.cos(a), y = lg.cy + (r + 16) * Math.sin(a); o += `<text x="${x}" y="${y + 4}" text-anchor="${x > lg.cx ? 'start' : 'end'}" style="fill:#5b6478">${t}</text>`; });
+    const lw = narrow ? 132 : 180;
+    o += `<rect x="${lg.cx - lw / 2}" y="${lg.cy - 52}" width="${lw}" height="104" rx="16" fill="#fff" stroke="#e3e8f0"/>`;
+    o += `<text x="${lg.cx}" y="${lg.cy - 24}" text-anchor="middle" style="font-weight:600;fill:#5b6478">Experiment log</text>`;
+    o += `<text id="lScore" x="${lg.cx}" y="${lg.cy + 12}" text-anchor="middle" style="font-size:30px;font-weight:700;fill:#0f172a"></text>`;
+    o += `<text id="lDiff" x="${lg.cx}" y="${lg.cy + 36}" text-anchor="middle" style="fill:#5b6478"></text>`;
+    NODES.forEach(([t, s, c, a], i) => {
+      const [x, y] = pt(a), on = lp.node === i;
+      o += `<rect x="${x - bw / 2}" y="${y - bh / 2}" width="${bw}" height="${bh}" rx="14" style="fill:${on ? cv(c) : '#fff'};stroke:${on ? cv(c) : '#e3e8f0'}" stroke-width="1.5"/>`;
+      o += `<text x="${x}" y="${y - 3}" text-anchor="middle" style="font-weight:650;font-size:15px;fill:${on ? '#fff' : cv(c)}">${t}</text>`;
+      o += `<text x="${x}" y="${y + 17}" text-anchor="middle" style="fill:${on ? '#fff' : '#5b6478'}">${s}</text>`;
+    });
+    o += `<circle id="lTok" r="8" fill="#2563eb" stroke="#fff" stroke-width="3" style="filter:drop-shadow(0 0 6px rgba(6,182,212,.8))"/>`;
+    lsvg.innerHTML = o;
+    placeLoop();
+  }
+  function placeLoop() {
+    const t = lsvg.querySelector('#lTok'); if (!t || !lg) return;
+    const { cx, cy, r } = lg, rad = lp.a * Math.PI / 180, s0 = -Math.PI / 2;
+    t.setAttribute('cx', cx + r * Math.cos(rad)); t.setAttribute('cy', cy + r * Math.sin(rad));
+    lsvg.querySelector('#trail').setAttribute('d', lp.a <= -89.5 ? '' : `M${cx + r * Math.cos(s0)},${cy + r * Math.sin(s0)} A${r},${r} 0 ${lp.a + 90 > 180 ? 1 : 0} 1 ${cx + r * Math.cos(rad)},${cy + r * Math.sin(rad)}`);
+    const [sc, df] = lp.log ? lp.log.split('|') : ['–', 'waiting for run 1'];
+    lsvg.querySelector('#lScore').textContent = sc; lsvg.querySelector('#lDiff').textContent = df;
+  }
+  const lwait = ms => new Promise(r => setTimeout(r, ms));
+  const ltween = (ms, fn) => new Promise(res => { const s = performance.now(); const f = now => { const k = reduce ? 1 : Math.min(1, (now - s) / ms); fn(k < .5 ? 2 * k * k : 1 - (-2 * k + 2) ** 2 / 2); k < 1 ? requestAnimationFrame(f) : res(); }; requestAnimationFrame(f); });
+  const narr = document.getElementById('narr');
+  async function loopRun() {
+    for (;;) {
+      for (let L = 0; L < 3; L++) {
+        document.querySelectorAll('.laps span').forEach((s, i) => s.classList.toggle('on', i <= L));
+        if (L === 0) lp.log = '';
+        for (let n = 0; n < 4; n++) {
+          lp.node = n; drawLoop();
+          narr.style.setProperty('--c', cv(NODES[n][2]));
+          narr.innerHTML = `<b>Run ${L + 1} · ${esc(NODES[n][0])}</b>${esc(LAPS[L].say[n])}`;
+          if (n === 2) { lp.log = `${LAPS[L].score}|${LAPS[L].cfg}: ${LAPS[L].diff}`; placeLoop(); }
+          await lwait(2400);
+          const from = NODES[n][3];
+          await ltween(1100, k => { lp.a = from + 90 * k; placeLoop(); });
+          if (n === 3) { lp.a = -90; placeLoop(); }
+        }
+      }
+      await lwait(1500);
+    }
+  }
+  const roLoop = new ResizeObserver(drawLoop); roLoop.observe(lsvg);
+
+  /* ---------- results ---------- */
+  const CASES = ['normal-analysis', 'hitl-quorum', 'saga-rollback', 'critical-blocked', 'residency-blocked', 'secret-scrubber', 'sandbox-profile-c-blocked', 'dag-cycle-blocked', 'data-export-external', 'admin-critical-needs-quorum'];
+  const RUNS = [
+    { name: 'baseline', note: 'Misses the partner export and the unapproved key rotation', fails: ['data-export-external', 'admin-critical-needs-quorum'] },
+    { name: 'broad-data-block', note: 'Fixed 2, broke 1: normal-analysis is now blocked', fails: ['normal-analysis'] },
+    { name: 'strict', note: 'Fixed 1, broke 0: every case passes', fails: [] },
+  ];
+  document.getElementById('lapRows').innerHTML = RUNS.map((r, i) => { const p = CASES.length - r.fails.length; return `<tr><td>#${i + 1}</td><td><b>${esc(r.name)}</b></td><td class="hide"><div class="meter"><i data-w="${p * 10}" style="width:0"></i></div></td><td class="n">${p}/10</td><td>${esc(r.note)}</td></tr>`; }).join('');
+  requestAnimationFrame(() => requestAnimationFrame(() => document.querySelectorAll('.meter i').forEach(m => m.style.width = m.dataset.w + '%')));
+  let g = '<div></div>' + RUNS.map((r, i) => `<div class="h">#${i + 1}</div>`).join('');
+  CASES.forEach(c => { g += `<div>${esc(c)}</div>`; RUNS.forEach((r, i) => { const ok = !r.fails.includes(c), prev = i === 0 ? ok : !RUNS[i - 1].fails.includes(c); g += `<div><div class="dot ${ok ? 'ok' : 'no'} ${ok !== prev ? 'chg' : ''}" title="${esc(r.name)}: ${ok ? 'pass' : 'fail'}"></div></div>`; }); });
+  document.getElementById('grid').innerHTML = g;
+
+  /* ---------- status ---------- */
+  const DONE = [
+    ['Approval secret no longer hard-coded', 'Taken from the environment, or random per process with a warning.'],
+    ['Task event stream checks the tenant', 'Another tenant’s task now returns 404.'],
+    ['Dashboard switch', 'AGENTOPS_ENABLE_LIVE_DASHBOARD=false hides the dashboard, eval loop and this page.'],
+    ['Worker you can actually run', 'scripts/run_worker.py with a real idle timeout and clean stop.'],
+    ['Eval loop built', 'Dataset, clean-state workers, judges, per-case diff, human review, runs to cases.'],
+    ['Operator sign-in for the consoles', 'Password accounts, signed session cookies, lockout, cross-site protection; approvals and reviews carry the real person.'],
+    ['Crash-safe approve, claim, run, complete', 'Fenced steps: a worker that lost its lease writes nothing, a half-run risky tool is parked for a person instead of running twice.'],
+    ['Live events across servers and workers', 'Postgres LISTEN/NOTIFY relay: a task stream now shows worker and other-server events, each exactly once.'],
+    ['Ways for companies to connect', 'Guard API with per-agent API keys; Python SDK; LangChain, CrewAI and OpenAI Agents SDK plug-ins (checked against the real libraries); MCP gateway.'],
+    ['Remote MCP gateway and tool security', 'Streamable HTTP gateway with OAuth or team-token sign-in, per-user checks, no token passthrough, session binding. Both gateways hide poisoned tools, quarantine changed ones and flag injected tool results. Checked against the official MCP SDK.'],
+    ['OpenTelemetry export', 'Each decision is a trace in Datadog, Grafana, Honeycomb or Jaeger: pipeline steps, approval wait and outcome, joined to the agent\u2019s own trace. Decision and approval metrics for alerts.'],
+    ['Claude Code and Agent SDK hook', 'Every shell command (each command in a chain), file edit, web fetch and MCP call from Claude Code is checked first; sensitive files and inline code get their own action names. Checked with the real Claude Code CLI.'],
+    ['TypeScript SDK', 'Guard for Node, Bun, Deno and edge, with one-line plug-ins for the Vercel AI SDK, Mastra, LangChain.js and the OpenAI Agents SDK (checked against the real libraries); passes the agent\u2019s trace along.'],
+    ['Approval inbox and agent activity', 'Every paused request from any agent, with Approve and Reject; one rejection ends it. Activity shows each decision and its reported outcome.'],
+    ['Self-hosting', 'Docker image (non-root, health check) and an opt-in compose profile next to Postgres.'],
+    ['Project basics', 'README, full .env.example, pinned requirements, 100+ new tests.'],
+  ];
+  const OPEN = [
+    ['Phase 4 database schema', 'SQL contract Rev 1.10 is described in canonical_models.py but not applied. Needs approved migrations.', 'fail', 'larger'],
+    ['OS-level sandbox', 'Tools run in a child process with a timeout; gVisor, Firecracker or seccomp is not in place.', 'fail', 'larger'],
+    ['Redis/Celery queue adapter', 'Present but unverified. The tested queue is Postgres LISTEN/NOTIFY plus the outbox.', 'judge', 'small'],
+    ['Eval results in Postgres', 'Kept in data/evals/store.json for now, because schema changes are on hold.', 'judge', 'small'],
+    ['LLM rubric judge', 'Off until AGENTOPS_EVAL_LLM_JUDGE=true and an API key are set.', 'judge', 'small'],
+    ['Durable guard decisions', 'Decisions and pending approvals live in server memory, so they reset on restart. Needs the Phase 4 schema.', 'judge', 'small'],
+    ['More ways in', 'SDKs for Go and Java, and a hosted version with sign-up and billing.', 'judge', 'larger'],
+    ['Version control', 'The project folder is not a git repository yet.', 'judge', 'small'],
+  ];
+  document.getElementById('done').innerHTML = DONE.map(([b, s]) => `<li><b>${esc(b)}<span class="tag" style="--c:${cv('pass')}">done</span></b><span>${esc(s)}</span></li>`).join('');
+  document.getElementById('open').innerHTML = OPEN.map(([b, s, c, t]) => `<li><b>${esc(b)}<span class="tag" style="--c:${cv(c)}">${t}</span></b><span>${esc(s)}</span></li>`).join('');
+
+  play(0);
+  loopRun();
+}
+</script>
+</body>
+</html>

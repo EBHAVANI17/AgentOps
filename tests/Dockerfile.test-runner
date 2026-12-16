@@ -1,0 +1,50 @@
+# ==============================================================================
+# AgentOps Phase 2.5 — Containerized Test Runner Image
+# Architecture Version: V3.4.10 — FROZEN | Revision 1.10
+#
+# Base Image: Python 3.12.8 slim bookworm (Pinned multi-arch digest)
+# Target Database: agentops-postgres-test:5432/agentops_test
+# Network: agentops-internal-net (driver: bridge, internal: true)
+# ==============================================================================
+
+# syntax=docker/dockerfile:1
+FROM python:3.12.8-slim-bookworm@sha256:d9bbfad4d9a2a9e525049cf1c261e47d4e5f208f237fb5a743b5936ad90b2b8e
+
+# Prevent interactive prompts during apt operations and ensure unbuffered output
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+WORKDIR /app
+
+# Install minimal OS runtime dependencies (security updates and test diagnostics)
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends \
+        libpq5 \
+        iproute2 \
+        dnsutils \
+        netcat-traditional && \
+    rm -rf /var/lib/apt/lists/*
+
+# Install exact pinned Python packages matching project requirements
+RUN pip install --no-cache-dir \
+    psycopg[binary]==3.2.3 \
+    pytest==8.3.4
+
+# Create unprivileged non-root runner user (UID/GID 10001)
+RUN groupadd -g 10001 testrunner && \
+    useradd -u 10001 -g testrunner -s /bin/bash -m testrunner
+
+# Copy canonical contract document and test suites with verified ownership
+COPY --chown=testrunner:testrunner docs/PHASE_2_5_V3_4_10_CORRECTED_SQL_CONTRACT.md /app/docs/
+COPY --chown=testrunner:testrunner tests/db/ /app/tests/db/
+COPY --chown=testrunner:testrunner tests/entrypoint-test-runner.sh /app/tests/
+
+# Set executable permission and prepare log directory
+RUN chmod +x /app/tests/entrypoint-test-runner.sh && \
+    mkdir -p /app/tests/logs && \
+    chown -R testrunner:testrunner /app
+
+USER testrunner
+
+ENTRYPOINT ["/app/tests/entrypoint-test-runner.sh"]

@@ -1,0 +1,19 @@
+{
+  "mcpServers": {
+    "filesystem": {
+      "command": "agentops-mcp-gateway",
+      "args": [
+        "--name", "filesystem",
+        "--allow", "read_*", "--allow", "list_*", "--allow", "search_*",
+        "--approve", "write_*", "--approve", "move_*",
+        "--",
+        "npx", "-y", "@modelcontextprotocol/server-filesystem", "/path/to/folder"
+      ],
+      "env": {
+        "AGENTOPS_URL": "http://127.0.0.1:8010",
+        "AGENTOPS_API_KEY": "aops_REPLACE_ME",
+        "AGENTOPS_AGENT_ID": "claude-desktop"
+      }
+    }
+  }
+}

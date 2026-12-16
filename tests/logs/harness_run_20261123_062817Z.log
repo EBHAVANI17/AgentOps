@@ -1,0 +1,52 @@
+================================================================================
+AGENTOPS PHASE 2.5 RUNTIME TEST HARNESS EXECUTION LOG
+Timestamp: 20261123_062817Z
+Invocation ID: inv-b8e82bc6fe95
+Overall Result: FAILED: SUBPROCESS TIMEOUT: Operation 'database_bootstrap' exceeded bounded timeout of 120s. Process tree terminated.
+Ownership Lifecycle State: TEARDOWN_COMPLETED
+Teardown Successful: True
+================================================================================
+
+## 1. PRE-FLIGHT INSPECTION & OWNERSHIP VERIFICATION
+Port 54329 free; 0 conflicting resources under project 'agentops-test-harness'.
+
+## 2. CONTAINER STARTUP & HEALTHCHECK
+Compose Up Return Code: 0
+STDOUT:
+
+STDERR:
+ Network agentops-test-harness_agentops-test-net Creating 
+ Network agentops-test-harness_agentops-test-net Created 
+ Container agentops-test-harness-agentops-postgres-test-1 Creating 
+ Container agentops-test-harness-agentops-postgres-test-1 Created 
+ Container agentops-test-harness-agentops-postgres-test-1 Starting 
+ Container agentops-test-harness-agentops-postgres-test-1 Started 
+
+Healthcheck Status: healthy
+
+## 3. DATABASE BOOTSTRAP & VERIFIER (100 ASSERTIONS)
+Bootstrap Exit Code: None
+STDOUT:
+
+## 4. TEST SUITE EXECUTION RESULTS
+## 5. DETERMINISTIC TEARDOWN DIAGNOSTICS
+Teardown Success: True
+Teardown State: TEARDOWN_COMPLETED
+Remaining Resources: []
+STDOUT:
+0f7ff7a0836c
+
+0f7ff7a0836c
+
+ff25e65b8a6e
+
+STDERR:
+
+
+
+
+## 6. CONCURRENCY EVIDENCE & FAIRNESS RECONCILIATION
+- Canonical Fairness Thresholds: Jain's Index J >= 0.85, Coefficient of Variation CV <= 0.2.
+- A zero deadlock-counter delta is evidence only for the observed isolated workload and measurement interval.
+- Jain's fairness index and coefficient of variation depend on the correct definition of eligible tenants and completed operations.
+- A 20-thread, 2,000-operation test cannot establish universal deadlock freedom, starvation freedom, or global tenant fairness.

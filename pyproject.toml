@@ -1,0 +1,32 @@
+# Packaging for the client side only: the SDK, framework plug-ins and MCP gateway.
+# The server (app/) is deployed from requirements.txt or the Dockerfile, not from here.
+#   pip install .                 # from this folder
+#   pip install "agentops-client @ git+<repo url>"
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agentops-client"
+version = "0.3.0"
+description = "Govern AI agent actions with AgentOps: SDK, LangChain/CrewAI/OpenAI Agents plug-ins and an MCP gateway."
+readme = "agentops_client/README.md"
+requires-python = ">=3.10"
+dependencies = [
+  "httpx>=0.27",
+  "cryptography>=42",
+  "pyjwt[crypto]>=2.8",
+]
+
+[project.optional-dependencies]
+# The remote (HTTP) MCP gateway runs a small web server.
+remote = ["starlette>=0.37", "uvicorn>=0.29"]
+
+[project.scripts]
+agentops-mcp-gateway = "agentops_client.mcp_gateway:main"
+agentops-mcp-remote = "agentops_client.mcp_http_gateway:main"
+agentops-mcp-pins = "agentops_client.mcp_security:main"
+agentops-claude-hook = "agentops_client.claude_hook:main"
+
+[tool.setuptools.packages.find]
+include = ["agentops_client", "agentops_client.*"]

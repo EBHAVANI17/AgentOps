@@ -1,0 +1,249 @@
+{
+  "manifest_id": "AGENTOPS-4.0-DAY-6-4-DETACHED-MANIFEST",
+  "timestamp": "2026-11-24T16:30:00Z",
+  "hashing_algorithm": "SHA-256 (NIST FIPS 180-4)",
+  "scope": "All tracked repository files across platform workspace",
+  "total_files": 48,
+  "files": {
+    "tests/run_test_harness.py": {
+      "sha256": "05597103dcafdd370d0be06bc1fb7d4468c81f23b945670465cc9daf2859f404",
+      "byte_size": 143280,
+      "line_count": 2917
+    },
+    "tests/docker-compose.test.yml": {
+      "sha256": "38b5095f34cf8ba7d782707b1856cf2e8ffff6d893b1527e35f5b3e11775db30",
+      "byte_size": 4446,
+      "line_count": 115
+    },
+    "tests/db/bootstrap_test_db.py": {
+      "sha256": "947351e7aabc1ebf001e1df660434ad8033ae3324aa99c50133e97832e29a7ad",
+      "byte_size": 26618,
+      "line_count": 568
+    },
+    "app/agents/runtime.py": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "byte_size": 0,
+      "line_count": 0
+    },
+    "app/security/jwt.py": {
+      "sha256": "45c31369e709698bdf3486b4fd76dcdef05fecba63eb54a63179fb6ab09fae5f",
+      "byte_size": 12482,
+      "line_count": 343
+    },
+    "app/tools/schemas.py": {
+      "sha256": "ef9e695592bfb905b781dcf07be2d8ecc433437322061ea1bbebb538d26cd8eb",
+      "byte_size": 5514,
+      "line_count": 168
+    },
+    "app/main.py": {
+      "sha256": "49895516c7c27684c47571d5603a00eac5afededcc9497640219a6dadc4ab7c1",
+      "byte_size": 8100,
+      "line_count": 237
+    },
+    "tests/unit/test_phase3_schemas_and_rfc7807.py": {
+      "sha256": "5dde665c33d8508942b0a775be486ebb8c2860a941e2d2f5591978e72e407814",
+      "byte_size": 15925,
+      "line_count": 409
+    },
+    "docs/PHASE_3_0_IMPLEMENTATION_AND_VALIDATION_REPORT.md": {
+      "sha256": "184162f68d0ee8a3c9c15447fcf048c02442d3d06759d9feea7af0547ee3fd03",
+      "byte_size": 14837,
+      "line_count": 217
+    },
+    "docs/PHASE_3_0_FINAL_INTEGRITY_AUDIT.md": {
+      "sha256": "b5a6a7166807b136dc20856a2b1a181897a14d662b06db309e3ee169752190a4",
+      "byte_size": 20006,
+      "line_count": 248
+    },
+    "docs/PHASE_3_PRODUCT_GAP_ASSESSMENT_AND_IMPLEMENTATION_ROADMAP.md": {
+      "sha256": "689f5b7a05830b3b5f27e03c46a9cba1ad180abd0ddfe4754ebe6e6bbf9bb066",
+      "byte_size": 20168,
+      "line_count": 290
+    },
+    "docs/PHASE_3_ARCHITECTURE_REVIEW_AND_IMPLEMENTATION_READINESS_REV_1.md": {
+      "sha256": "16efd80f2bca5c017b4279330471ca4309ac2fa518733153c1da62d78a0e336f",
+      "byte_size": 31113,
+      "line_count": 353
+    },
+    "docs/PHASE_3_ARCHITECTURE_REVIEW_AND_IMPLEMENTATION_READINESS_REV_1_1.md": {
+      "sha256": "44a160538d475cac718f9d7635a17ffd12f7bff3b2fc97ec57696002e0ceee1a",
+      "byte_size": 37383,
+      "line_count": 400
+    },
+    "docs/PHASE_3_ARCHITECTURE_REVIEW_AND_IMPLEMENTATION_READINESS_REV_1_2.md": {
+      "sha256": "d5c3869e2082328410a0d4329db80c14dc27866c6fa4d14189a08dd5d5042805",
+      "byte_size": 31287,
+      "line_count": 331
+    },
+    "docs/PHASE_3_ARCHITECTURE_REVIEW_AND_IMPLEMENTATION_READINESS_REV_1_3.md": {
+      "sha256": "c5c90211fba339d420e3279f0c00713c140ff22547aeedfeb7b0134411670170",
+      "byte_size": 34752,
+      "line_count": 365
+    },
+    "docs/PHASE_3_ARCHITECTURE_REVIEW_AND_IMPLEMENTATION_READINESS_REV_1_4.md": {
+      "sha256": "bbcc9c1afaa40900daf6b02a739027d8327fdc922f9d7a2190647b88d1f15e4c",
+      "byte_size": 21330,
+      "line_count": 333
+    },
+    "docs/PHASE_3_1_AGENT_EXECUTION_ARCHITECTURE_AND_RUNTIME_DESIGN.md": {
+      "sha256": "32ac6a2e19e0691fd78ec18f37031779e71ba33d2a19f17e7021d7c7336e739d",
+      "byte_size": 61107,
+      "line_count": 1011
+    },
+    "docs/PHASE_3_1_INDEPENDENT_ADVERSARIAL_REVIEW.md": {
+      "sha256": "56131f3d3ff9f5eed7ac1098f3ea698b6fd3ae8b3384cabec6d7a5abf1a04ad3",
+      "byte_size": 37707,
+      "line_count": 412
+    },
+    "docs/PHASE_3_1_AGENT_EXECUTION_ARCHITECTURE_AND_RUNTIME_DESIGN_REV_1_1.md": {
+      "sha256": "05934dc48a9734baf1c26fa940c773a81a5b088826b2765b86dced72ff264275",
+      "byte_size": 43267,
+      "line_count": 740
+    },
+    "docs/PHASE_3_1_FINDING_REMEDIATION_MATRIX_REV_1_1.md": {
+      "sha256": "6e36a921d5be1a6a58ef5ce365a69812fb74d2d62d6ab8a1db131d935d2adccd",
+      "byte_size": 15917,
+      "line_count": 183
+    },
+    "docs/PHASE_3_1_SECOND_INDEPENDENT_ADVERSARIAL_REVIEW.md": {
+      "sha256": "1342877338fdf6ddb498c33a4d14ede1201ffab658a235e38788c31c518ebfbe",
+      "byte_size": 33680,
+      "line_count": 447
+    },
+    "docs/PHASE_3_1_AGENT_EXECUTION_ARCHITECTURE_AND_RUNTIME_DESIGN_REV_1_2.md": {
+      "sha256": "9f9255f91bc74736f3af7c17bea06c911519e9fb38f2092ead89a61bb91d304b",
+      "byte_size": 45711,
+      "line_count": 803
+    },
+    "docs/PHASE_3_1_FINDING_REMEDIATION_MATRIX_REV_1_2.md": {
+      "sha256": "8f81464359aa684b526632a57db7a901652ea39c001d226e378e70ce24a1a3a4",
+      "byte_size": 12278,
+      "line_count": 83
+    },
+    "docs/AGENTOPS_ENTERPRISE_PLATFORM_MASTER_ARCHITECTURE.md": {
+      "sha256": "68d4442e29ed0ba7b311e4a46cd868bc073a5307210a9c72d39a4cf66b526fb9",
+      "byte_size": 47680,
+      "line_count": 812
+    },
+    "docs/AGENTOPS_ENTERPRISE_PLATFORM_MASTER_ARCHITECTURE_INDEPENDENT_REVIEW.md": {
+      "sha256": "74363101b72bf7efacb65a16909dd78bafb7147aff94614e0c576a864cd150a2",
+      "byte_size": 45541,
+      "line_count": 563
+    },
+    "docs/AGENTOPS_ENTERPRISE_PLATFORM_MASTER_ARCHITECTURE_REV_1_1.md": {
+      "sha256": "6f2bceeebbb03a74fec66881cfe5f15cfc7aef5d350edfb1b51606e775fdcf1f",
+      "byte_size": 70115,
+      "line_count": 924
+    },
+    "docs/AGENTOPS_MASTER_ARCHITECTURE_REV_1_1_FINDING_REMEDIATION_MATRIX.md": {
+      "sha256": "04ec79244efe0f334d389f17933c123ba24777c5e7a4547fc1d07fd3b726bc8f",
+      "byte_size": 18594,
+      "line_count": 230
+    },
+    "docs/AGENTOPS_ENTERPRISE_PLATFORM_MASTER_ARCHITECTURE_REV_1_1_SECOND_INDEPENDENT_REVIEW.md": {
+      "sha256": "e57f24293b3b61e7ea0530a01021af5f41e85b213afb13c1befd3d3262fd6309",
+      "byte_size": 26648,
+      "line_count": 290
+    },
+    "docs/AGENTOPS_MASTER_ARCHITECTURE_REV_1_1_SECOND_REVIEW_FINDING_REGISTER.md": {
+      "sha256": "cf4b52919cf950532cfe028fe9cbd85050002a00f89994ea40511ee5bcf59200",
+      "byte_size": 19110,
+      "line_count": 197
+    },
+    "docs/AGENTOPS_ENTERPRISE_PLATFORM_MASTER_ARCHITECTURE_REV_1_2.md": {
+      "sha256": "f09a917963c83366d82340baf3e648f23d896c0018697359bf85ba91a2eb5ac4",
+      "byte_size": 75253,
+      "line_count": 893
+    },
+    "docs/AGENTOPS_MASTER_ARCHITECTURE_REV_1_2_FINDING_REMEDIATION_MATRIX.md": {
+      "sha256": "cbe4e81bcd3e2cc9b5b03df286cb5159a0509fcd8f7be1178374f2fcef209c26",
+      "byte_size": 30008,
+      "line_count": 154
+    },
+    "docs/AGENTOPS_AUTHORITATIVE_ENTERPRISE_MASTER_ARCHITECTURE.md": {
+      "sha256": "01efaa20c5b897c19347bd08cc0a0f851f2fd902d6fddd85f1b44354f3e09424",
+      "byte_size": 149101,
+      "line_count": 1478
+    },
+    "docs/AGENTOPS_ENTERPRISE_IMPLEMENTATION_ROADMAP.md": {
+      "sha256": "3c3123f838dc3f88e8ef2410477fd9655459d7cdb12bfba80b4854e0498f43b6",
+      "byte_size": 107209,
+      "line_count": 1474
+    },
+    "docs/AGENTOPS_CONSOLIDATED_ADVERSARIAL_FINDING_REGISTER.md": {
+      "sha256": "b69f10d4cbc0b813ca315eb785b1310ae778a7ffcdfe46708fbaaa8fc93bfb03",
+      "byte_size": 30788,
+      "line_count": 120
+    },
+    "docs/AGENTOPS_ARCHITECTURE_DECISION_REGISTER.md": {
+      "sha256": "f2bafa759cb191ae085330b74418dbfdd3178cbf4820c076d31a901d8bc06ab6",
+      "byte_size": 22614,
+      "line_count": 186
+    },
+    "docs/AGENTOPS_VALIDATION_AND_EVIDENCE_REGISTER.md": {
+      "sha256": "2d8a45ec37801518a4c8528a6ca66d1ec843ba650794853dba3e2ba0e4f91d1c",
+      "byte_size": 12435,
+      "line_count": 103
+    },
+    "docs/AGENTOPS_DAY_1_INDEPENDENT_ARCHITECTURE_REVIEW.md": {
+      "sha256": "452a69f4a5c395f056dab06c365b6e97c1804114b3c213c75c716197e9c503ba",
+      "byte_size": 13273,
+      "line_count": 126
+    },
+    "docs/AGENTOPS_DAY_3_ARCHITECTURE_ACCEPTANCE_REPORT.md": {
+      "sha256": "e6543f19af787f327cb90be1b91e7fdb28d4cda61500939e1d5e4b91f86d6678",
+      "byte_size": 35769,
+      "line_count": 283
+    },
+    "docs/AGENTOPS_DAY_4_IMPLEMENTATION_ROADMAP_FINALIZATION_REPORT.md": {
+      "sha256": "4885d1db8acc78b6ad65ab643c202a1146535864f52acd793a1b86b5ffdef599",
+      "byte_size": 48759,
+      "line_count": 462
+    },
+    "docs/AGENTOPS_DAY_5_CROSS_DOCUMENT_CONSISTENCY_AUDIT_REPORT.md": {
+      "sha256": "6885aedc003c9b8e01307c3afb8db755a6e6bd7a1980649586880cfb0b5f9b7e",
+      "byte_size": 56939,
+      "line_count": 598
+    },
+    "docs/AGENTOPS_DAY_5_1_TARGETED_REMEDIATION_AND_STATIC_VERIFICATION_REPORT.md": {
+      "sha256": "94ad7faa6d9f8dfee943629559dc15c3c74d3d217903b995cddb73eb5af98a8a",
+      "byte_size": 53026,
+      "line_count": 545
+    },
+    "docs/AGENTOPS_DAY_5_2_INDEPENDENT_REMEDIATION_VERIFICATION_REPORT.md": {
+      "sha256": "7f530b6f1ace8456f37d83e54efaefd1652fbd8533506e38d907907f0b504b8e",
+      "byte_size": 38135,
+      "line_count": 448
+    },
+    "docs/AGENTOPS_DAY_5_3_RESIDUAL_FINDING_CLOSURE_AND_FREEZE_READINESS_REPORT.md": {
+      "sha256": "48097872856590c6c13623253c56778661d4424def461b34ecd312b4264564b1",
+      "byte_size": 56113,
+      "line_count": 605
+    },
+    "docs/AGENTOPS_DAY_6_FORMAL_ARCHITECTURE_ACCEPTANCE_AND_FREEZE_REPORT.md": {
+      "sha256": "cd35966bc97a3c6b274efa5c4c7d8b6bf33137a8ba768f680f41a898d8d30d12",
+      "byte_size": 44200,
+      "line_count": 433
+    },
+    "docs/AGENTOPS_DAY_6_1_FINAL_FREEZE_INTEGRITY_AND_SECURITY_REPORT.md": {
+      "sha256": "0154c5fba624a8f6e48ad6d92d66d7c4fedfcdcf2de319266fb109916fd5a4d0",
+      "byte_size": 50917,
+      "line_count": 545
+    },
+    "docs/AGENTOPS_DAY_6_2_INDEPENDENT_ARCHITECTURE_FREEZE_CHALLENGE_REPORT.md": {
+      "sha256": "db3164d13f5b9f95b3e852a9f348d7a5686a31a7853f5c2b0c8bf02f0c641370",
+      "byte_size": 40544,
+      "line_count": 419
+    },
+    "docs/AGENTOPS_DAY_6_3_FINAL_SPECIFICATION_DEFECT_REMEDIATION_AND_FREEZE_REVALIDATION_REPORT.md": {
+      "sha256": "3854d27b358353dfd58f06043f27ead6183e68143389ff3e61eef185aa7c97ea",
+      "byte_size": 51470,
+      "line_count": 503
+    },
+    "docs/AGENTOPS_DAY_6_4_FINAL_INTEGRITY_AND_SECURITY_QUALIFICATION_REPORT.md": {
+      "sha256": "9dd941c3e690a78dcf8743db56c2d1d0e44c03dab65b1d89c07748980728bc73",
+      "byte_size": 46499,
+      "line_count": 427
+    }
+  }
+}

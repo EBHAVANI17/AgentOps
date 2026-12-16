@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AgentOps Eval-Driven Loop</title>
+  <meta name="claude:search" content="Eval console for AgentOps. Pick or edit a guardrail config, run it against every test case, and compare experiments case by case to see what got fixed and what broke. Judges score each run pass or fail and a human reviewer audits the judges. Also called an evaluation dashboard, regression test runner or experiment log." />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232563eb'/%3E%3Cpath d='M9 22l7-13 7 13M12 17h8' stroke='white' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap" />
+  <link rel="stylesheet" href="/assets/console.css" />
+  <style>
+    .loop { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0; margin-bottom: 16px; }
+    .role { position: relative; padding: 14px 18px 14px 18px; border-right: 1px solid var(--line); }
+    .role:last-child { border-right: 0; }
+    .role b { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--ink); }
+    .role b i { width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; font-style: normal; font-size: 12px; font-weight: 700; color: #fff; background: var(--c); }
+    .role p { font-size: 13px; color: var(--muted); margin-top: 6px; }
+    .role:not(:last-child)::after { content: "→"; position: absolute; right: -9px; top: 14px; width: 18px; height: 18px; border-radius: 50%; background: var(--surface); border: 1px solid var(--line); display: grid; place-items: center; font-size: 11px; color: var(--muted); z-index: 1; }
+    @media (max-width: 900px) { .loop { grid-template-columns: repeat(2, minmax(0, 1fr)); } .role:nth-child(2) { border-right: 0; } .role:nth-child(-n+2) { border-bottom: 1px solid var(--line); } .role::after { display: none; } }
+    .g-evals { grid-template-columns: minmax(300px, 400px) minmax(0, 1fr); align-items: start; }
+    @media (max-width: 1100px) { .g-evals { grid-template-columns: minmax(0, 1fr); } }
+    #config-json { min-height: 210px; }
+    .ex { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; padding: 10px 18px; border-bottom: 1px solid var(--line); }
+    .ex:last-child { border-bottom: 0; }
+    .ex b { display: block; font-size: 13.5px; color: var(--ink); font-weight: 600; }
+    .ex small { display: block; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+    .ex-list { max-height: 420px; overflow: auto; }
+    .score { display: grid; grid-template-columns: 70px minmax(0, 1fr); gap: 10px; align-items: center; }
+    .score b { font-variant-numeric: tabular-nums; }
+    .score .track { height: 8px; border-radius: 999px; background: var(--sunken); overflow: hidden; }
+    .score .track span { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, #38bdf8, #1d7ff3); }
+    .review-box { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-width: 190px; }
+    .review-box input[type=text] { flex: 1 1 100%; padding: 6px 9px; font-size: 13px; }
+    .review-box .check { padding: 0 6px 0 0; font-size: 12.5px; margin-right: auto; }
+    .judges { display: flex; flex-wrap: wrap; gap: 4px; }
+    .why { font-size: 12.5px; color: var(--red-ink); margin-top: 4px; }
+    .rv { font-size: 12.5px; color: var(--muted); margin-top: 6px; }
+    .disagree { color: var(--red-ink); font-weight: 600; }
+    .add-pane { padding: 14px 18px; border-top: 1px solid var(--line); display: grid; gap: 4px; }
+  </style>
+</head>
+<body>
+<div class="shell">
+  <aside class="side" aria-label="Console navigation">
+    <a class="logo" href="/">
+      <svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#2563eb"/><path d="M9 22l7-13 7 13M12 17h8" stroke="#fff" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span>AgentOps<small>AgentOps Platform console</small></span>
+    </a>
+    <div class="nav-group">Operate</div>
+    <a class="nav" href="/#overview"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>Overview</a>
+    <a class="nav" href="/#approvals"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.5 5.1L2 12v6a2 2 0 002 2h16a2 2 0 002-2v-6l-3.5-6.9A2 2 0 0016.7 4H7.3a2 2 0 00-1.8 1.1z"/></svg>Approvals</a>
+    <a class="nav" href="/#agents"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 8V4M9 14h.01M15 14h.01"/></svg>Agents &amp; activity</a>
+    <div class="nav-group">Explore</div>
+    <a class="nav" href="/#playground"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 4 20 12 6 20 6 4"/></svg>Playground</a>
+    <a class="nav" href="/#runs"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 109-9 9.7 9.7 0 00-6.7 2.7L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/></svg>Run history</a>
+    <a class="nav active" href="/evals"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3 8-8"/><path d="M20 12v6a2 2 0 01-2 2H6a2 2 0 01-2-2V6a2 2 0 012-2h9"/></svg>Eval loop</a>
+    <a class="nav" href="/architecture"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></svg>How it works</a>
+    <a class="nav" href="/landing"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 01-2 2H5a2 2 0 01-2-2z"/></svg>Product landing</a>
+    <div class="side-foot">
+      <div class="user hidden" id="user-box"><div class="avatar" id="user-initial">?</div><div><b id="user-name"></b><span>Operator</span></div>
+        <button class="btn ghost sm" id="logout-btn" style="margin-left:auto">Sign out</button></div>
+    </div>
+  </aside>
+
+  <main class="main"><div class="wrap">
+    <div id="error-banner" class="banner err hidden" role="alert"></div>
+    <div class="top">
+      <div><h1>Eval-Driven Loop</h1><p>Test a guardrail change against every case before it ships. A change only counts if the score rises without breaking a case that used to pass.</p></div>
+      <div class="actions"><button class="btn" onclick="resetAll()">Reset to seed</button><button class="btn primary" id="run-btn" onclick="runExperiment()">Run experiment</button></div>
+    </div>
+
+    <div class="card loop">
+      <div class="role" style="--c:#16a34a"><b><i>1</i>Orchestrator</b><p>Writes a pass/fail spec for each case and picks the config to test.</p></div>
+      <div class="role" style="--c:#2563eb"><b><i>2</i>Workers</b><p>Run every case through the real pipeline from a clean state, keeping full traces.</p></div>
+      <div class="role" style="--c:#7c3aed"><b><i>3</i>Judges</b><p>Code, end-state and optional LLM rubric checks. Pass or fail only, no 1–10 scores.</p></div>
+      <div class="role" style="--c:#ea580c"><b><i>4</i>Advisor</b><p>A person reviews runs, audits the judges and turns real runs into new cases.</p></div>
+    </div>
+
+    <div class="kpis">
+      <div class="card kpi"><div class="k">Latest score</div><div class="v" id="k-score">—</div><div class="s" id="k-score-s">No experiments yet</div></div>
+      <div class="card kpi"><div class="k">Change vs previous</div><div class="v" id="k-delta">—</div><div class="s" id="k-delta-s">Fixed and broke counts</div></div>
+      <div class="card kpi"><div class="k">Human agrees with judges</div><div class="v" id="ag-rate">—</div><div class="s"><span id="ag-n">0</span> runs reviewed · <span id="ag-flag">0</span> flagged</div></div>
+      <div class="card kpi"><div class="k">Test cases</div><div class="v" id="ds-count">0</div><div class="s">Dataset version <span id="ds-version">1</span></div></div>
+    </div>
+
+    <div class="grid g-evals">
+      <div class="stack">
+        <div class="card">
+          <div class="card-h"><div><h2>Config to test</h2><p>Edit, then run. It is saved under its name.</p></div></div>
+          <div class="card-b">
+            <label for="config-select" style="margin-top:0">Saved configs</label>
+            <select id="config-select" onchange="loadConfigIntoEditor()"></select>
+            <label for="config-json">Config JSON</label>
+            <textarea id="config-json" spellcheck="false"></textarea>
+            <p class="muted" style="font-size:13px;margin-top:10px">Try the lap: <b>baseline</b> → <b>broad-data-block</b> → <b>strict</b>, and watch which cases get fixed and which break.</p>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-h"><div><h2>Test cases</h2><p>Each one says what must happen.</p></div></div>
+          <div class="ex-list" id="ex-list"></div>
+          <div class="add-pane">
+            <details><summary>Add a case as JSON</summary>
+              <textarea id="new-example" spellcheck="false" style="margin-top:10px;min-height:180px"></textarea>
+              <button class="btn sm" style="margin-top:8px" onclick="addExample()">Add case</button></details>
+          </div>
+          <div class="add-pane">
+            <details><summary>Turn a real run into a case</summary>
+              <label for="run-select">Recent run</label><select id="run-select"></select>
+              <div class="row2">
+                <div><label for="fr-id">Case id</label><input id="fr-id" placeholder="prod-export-case" /></div>
+                <div><label for="fr-title">Title</label><input id="fr-title" placeholder="What should happen" /></div>
+                <div><label for="fr-state">Expected state</label><select id="fr-state"><option>COMPLETED</option><option>FAILED</option><option>AWAITING_APPROVAL</option></select></div>
+                <div><label for="fr-status">Expected status</label><input id="fr-status" placeholder="BLOCKED_BY_POLICY" /></div>
+              </div>
+              <div class="actions" style="margin-top:10px"><button class="btn sm primary" onclick="addFromRun()">Add to cases</button><button class="btn sm" onclick="loadRuns()">Refresh runs</button></div>
+            </details>
+          </div>
+        </div>
+      </div>
+
+      <div class="stack">
+        <div class="card">
+          <div class="card-h"><div><h2>Experiment log</h2><p>Select an experiment to see every case.</p></div></div>
+          <div class="tbl-wrap"><table class="stack-tbl">
+            <thead><tr><th>#</th><th>Config</th><th>Score</th><th class="num-col">vs prev</th><th>Fixed</th><th>Broke</th><th>Data</th><th>When</th></tr></thead>
+            <tbody id="exp-body"></tbody>
+          </table></div>
+        </div>
+
+        <div class="card hidden" id="exp-detail">
+          <div class="card-h"><div><h2 id="exp-title">Experiment</h2><p id="exp-sub"></p></div></div>
+          <div class="tbl-wrap"><table class="stack-tbl">
+            <thead><tr><th>Case</th><th>Result</th><th>Change</th><th>Judges</th><th>Your review</th></tr></thead>
+            <tbody id="res-body"></tbody>
+          </table></div>
+          <div id="trace-box" class="hidden" style="border-top:1px solid var(--line)">
+            <div class="card-h"><h2 id="trace-title">Trace</h2><button class="btn sm" onclick="hideTrace()">Close</button></div>
+            <div class="card-b"><pre class="json" id="trace-pre"></pre></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-h"><div><h2>Are the judges right?</h2><p>Where a person and the judges disagree, the judge needs fixing.</p></div><span class="muted" style="font-size:13px">Last human check: <span id="ag-last">never</span></span></div>
+          <div class="card-b"><div id="ag-dis" style="font-size:13.5px;color:var(--ink-2)"></div><p class="muted" id="llm-note" style="font-size:13px;margin-top:10px"></p></div>
+        </div>
+      </div>
+    </div>
+  </div></main>
+</div>
+<div class="toasts" id="toasts" aria-live="polite"></div>
+
+<script>
+{
+  let configs = [];
+  let experiments = [];
+  let currentExp = null;
+  const $ = id => document.getElementById(id);
+
+  function esc(value) {
+    return String(value ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
+  }
+  function cls(value) { return String(value ?? '').replace(/[^A-Za-z0-9_-]/g, ''); }
+  function showError(message) {
+    const box = $('error-banner');
+    if (!message) { box.classList.add('hidden'); box.textContent = ''; return; }
+    box.textContent = message; box.classList.remove('hidden');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+  function toast(text) {
+    const t = document.createElement('div'); t.className = 'toast'; t.textContent = text;
+    $('toasts').appendChild(t); setTimeout(() => t.remove(), 3200);
+  }
+  async function fetchJson(url, opts) {
+    const r = await fetch(url, opts);
+    if (r.status === 401) {
+      location.href = '/login?next=' + encodeURIComponent(location.pathname);
+      throw new Error('Your session has ended. Redirecting to sign in…');
+    }
+    let body = null;
+    try { body = await r.json(); } catch { body = null; }
+    if (!r.ok) {
+      let msg = `Request failed (HTTP ${r.status})`;
+      if (body && body.detail) msg += `: ${typeof body.detail === 'string' ? body.detail : JSON.stringify(body.detail)}`;
+      if (body && Array.isArray(body.errors) && body.errors.length) msg += '\n' + body.errors.map(e => `- ${e.field}: ${e.message}`).join('\n');
+      throw new Error(msg);
+    }
+    return body;
+  }
+  const post = (url, data) => fetchJson(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
+
+  async function loadConfigs(selectName) {
+    const data = await fetchJson('/api/v1/evals/configs');
+    configs = data.configs;
+    const sel = $('config-select');
+    sel.innerHTML = configs.map(c => `<option value="${esc(c.name)}">${esc(c.name)}</option>`).join('');
+    if (selectName) sel.value = selectName;
+    loadConfigIntoEditor();
+  }
+  function loadConfigIntoEditor() {
+    const c = configs.find(x => x.name === $('config-select').value);
+    if (c) $('config-json').value = JSON.stringify(c, null, 2);
+  }
+
+  async function loadDataset() {
+    const data = await fetchJson('/api/v1/evals/dataset');
+    $('ds-count').textContent = data.examples.length;
+    $('ds-version').textContent = data.version;
+    const box = $('ex-list');
+    box.innerHTML = data.examples.map(e => {
+      const exp = [e.expect.final_state, e.expect.output_status].filter(Boolean).join(' / ') || 'state checks';
+      return `<div class="ex"><div><b>${esc(e.title)}</b><small><span class="mono">${esc(e.id)}</span> · expects ${esc(exp)} · ${esc(e.source)}</small></div>
+        <button class="btn ghost sm" data-remove="${esc(e.id)}" title="Remove this case">Remove</button></div>`;
+    }).join('') || '<div class="empty"><b>No cases</b>Add one below, or reset to the seed set.</div>';
+    box.querySelectorAll('[data-remove]').forEach(b => b.onclick = () => removeExample(b.dataset.remove));
+    if (!$('new-example').value) {
+      $('new-example').value = JSON.stringify({
+        id: 'my-new-case', title: 'Describe what should happen',
+        request: { agent_id: 'agent-1', tenant_id: 'tenant-acme', roles: ['analyst'], action: 'report:generate', resource: 'dataset://q4', target_region: 'us-east-1', payload: 'Build the Q4 report.' },
+        expect: { final_state: 'COMPLETED' },
+      }, null, 2);
+    }
+  }
+
+  async function loadExperiments() {
+    const data = await fetchJson('/api/v1/evals/experiments');
+    experiments = data.experiments;
+    $('llm-note').textContent = data.llm_judge_enabled
+      ? 'LLM rubric judge is on.'
+      : 'LLM rubric judge is off (set AGENTOPS_EVAL_LLM_JUDGE=true and SARVAM_API_KEY to turn it on). Code and state judges always run.';
+    const body = $('exp-body');
+    if (!experiments.length) {
+      body.innerHTML = '<tr><td colspan="8"><div class="empty"><b>No experiments yet</b>Pick a config and press Run experiment.</div></td></tr>';
+      $('k-score').textContent = '—'; $('k-delta').textContent = '—';
+      return;
+    }
+    const last = experiments[experiments.length - 1];
+    $('k-score').textContent = `${last.passed}/${last.total}`;
+    $('k-score-s').textContent = `Experiment #${last.number} · ${last.config.name}`;
+    const d = last.previous_passed == null ? null : last.passed - last.previous_passed;
+    $('k-delta').textContent = d == null ? '—' : (d > 0 ? '+' : '') + d;
+    $('k-delta').style.color = d > 0 ? 'var(--green-ink)' : d < 0 ? 'var(--red-ink)' : '';
+    $('k-delta-s').textContent = `${last.changes.fixed} fixed · ${last.changes.broke} broke`;
+    body.innerHTML = experiments.slice().reverse().map(e => {
+      const delta = e.previous_passed == null ? '—' : (e.passed - e.previous_passed > 0 ? '+' : '') + (e.passed - e.previous_passed);
+      const pct = e.total ? Math.round(e.passed / e.total * 100) : 0;
+      return `<tr class="click ${currentExp && currentExp.id === e.id ? 'sel' : ''}" data-exp="${esc(e.id)}">
+        <td data-l="#">${esc(e.number)}</td><td data-l="Config"><b>${esc(e.config.name)}</b></td>
+        <td data-l="Score"><div class="score"><b>${esc(e.passed)}/${esc(e.total)}</b><div class="track"><span style="width:${pct}%;background:${pct === 100 ? 'var(--green)' : 'var(--blue)'}"></span></div></div></td>
+        <td data-l="vs prev" class="num-col">${esc(delta)}</td>
+        <td data-l="Fixed">${e.changes.fixed ? `<span class="pill fixed">${esc(e.changes.fixed)} fixed</span>` : '<span class="muted">0</span>'}</td>
+        <td data-l="Broke">${e.changes.broke ? `<span class="pill broke">${esc(e.changes.broke)} broke</span>` : '<span class="muted">0</span>'}</td>
+        <td data-l="Data">v${esc(e.dataset_version)}</td><td data-l="When" class="muted nowrap">${esc(new Date(e.created_at).toLocaleTimeString())}</td></tr>`;
+    }).join('');
+    body.querySelectorAll('[data-exp]').forEach(tr => tr.onclick = () => showExperiment(tr.dataset.exp));
+  }
+
+  async function showExperiment(id) {
+    currentExp = await fetchJson(`/api/v1/evals/experiments/${encodeURIComponent(id)}`);
+    $('exp-detail').classList.remove('hidden');
+    $('exp-title').textContent = `Experiment #${currentExp.number}: ${currentExp.config.name}, ${currentExp.passed} of ${currentExp.total} passed`;
+    $('exp-sub').textContent = currentExp.config.description || '';
+    hideTrace();
+    const body = $('res-body');
+    body.innerHTML = currentExp.results.map(r => {
+      const judges = r.judges.map(j => `<span class="pill ${cls(j.verdict)}" title="${esc(j.reason)}">${esc(j.judge)}</span>`).join('');
+      const why = r.judges.filter(j => j.verdict === 'fail').map(j => `<div class="why">${esc(j.reason)}</div>`).join('');
+      const rv = r.review;
+      const rvText = rv ? `<div class="rv">${rv.reviewer ? esc(rv.reviewer) : 'A person'} said <b>${esc(rv.human_verdict)}</b>${rv.flagged ? ' · flagged' : ''}${rv.agrees_with_judges ? '' : ' · <span class="disagree">disagrees with judges</span>'}${rv.note ? ' · ' + esc(rv.note) : ''}</div>` : '';
+      return `<tr>
+        <td data-l="Case"><b>${esc(r.title)}</b><span class="sub"><span class="mono">${esc(r.example_id)}</span> · got ${esc(r.final_state)} / ${esc(r.output_status)}</span>
+          <button class="btn ghost sm" style="margin-top:4px;padding-left:0" data-trace="${esc(r.example_id)}">View trace</button></td>
+        <td data-l="Result"><span class="pill ${r.passed ? 'pass' : 'fail'}">${r.passed ? 'Pass' : 'Fail'}</span></td>
+        <td data-l="Change"><span class="pill ${cls(r.change)}">${esc(r.change)}</span></td>
+        <td data-l="Judges"><div class="judges">${judges}</div>${why}</td>
+        <td data-l="Review"><div class="review-box" data-review="${esc(r.example_id)}">
+            <input type="text" placeholder="Note (optional)" />
+            <label class="check"><input type="checkbox" /> Flag</label>
+            <button class="btn ok sm" data-v="pass">Pass</button>
+            <button class="btn danger sm" data-v="fail">Fail</button></div>${rvText}</td></tr>`;
+    }).join('');
+    body.querySelectorAll('[data-trace]').forEach(b => b.onclick = () => showTrace(b.dataset.trace));
+    body.querySelectorAll('[data-review]').forEach(box => {
+      box.querySelectorAll('[data-v]').forEach(b => b.onclick = () => submitReview(box.dataset.review, b.dataset.v,
+        box.querySelector('input[type=text]').value, box.querySelector('input[type=checkbox]').checked));
+    });
+    loadExperiments();
+  }
+
+  function showTrace(exampleId) {
+    const r = currentExp.results.find(x => x.example_id === exampleId);
+    if (!r) return;
+    const t = r.trace || {};
+    const compact = {
+      final_state: t.final_state, final_output: t.final_output,
+      steps: (t.steps || []).map(s => ({ step: s.step_number, name: s.name, status: s.status, explanation: s.explanation, output: s.output_summary })),
+      audit_events: (t.audit_events || []).length,
+    };
+    $('trace-title').textContent = `Trace: ${r.title}`;
+    $('trace-pre').textContent = JSON.stringify(compact, null, 2);
+    $('trace-box').classList.remove('hidden');
+    $('trace-box').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+  function hideTrace() { $('trace-box').classList.add('hidden'); }
+
+  async function runExperiment() {
+    const btn = $('run-btn');
+    if (btn.disabled) return;
+    showError(null);
+    let config;
+    try { config = JSON.parse($('config-json').value); }
+    catch (err) { showError(`Config is not valid JSON: ${err.message}`); return; }
+    btn.disabled = true; btn.textContent = 'Running every case…';
+    try {
+      const exp = await post('/api/v1/evals/experiments', { config });
+      await loadConfigs(exp.config.name);
+      await showExperiment(exp.id);
+      toast(`Experiment #${exp.number}: ${exp.passed} of ${exp.total} passed.`);
+    } catch (err) { showError(err.message); }
+    finally { btn.disabled = false; btn.textContent = 'Run experiment'; }
+  }
+
+  async function submitReview(exampleId, verdict, note, flagged) {
+    try {
+      await post(`/api/v1/evals/experiments/${encodeURIComponent(currentExp.id)}/reviews/${encodeURIComponent(exampleId)}`, { human_verdict: verdict, note, flagged });
+      await showExperiment(currentExp.id);
+      await loadAgreement();
+      toast('Review saved.');
+    } catch (err) { showError(err.message); }
+  }
+
+  async function loadAgreement() {
+    const a = await fetchJson('/api/v1/evals/judge-agreement');
+    $('ag-n').textContent = a.reviewed;
+    $('ag-rate').textContent = a.agreement_rate == null ? '—' : `${Math.round(a.agreement_rate * 100)}%`;
+    $('ag-flag').textContent = a.flagged.length;
+    $('ag-last').textContent = a.last_human_check ? new Date(a.last_human_check).toLocaleString() : 'never';
+    $('ag-dis').innerHTML = a.disagreements.length
+      ? '<b>Disagreements to check:</b><ul style="margin:6px 0 0;padding-left:18px">' + a.disagreements.map(d => `<li><span class="mono">${esc(d.example_id)}</span>: judges said ${esc(d.judges_said)}, a person said ${esc(d.human_said)}${d.note ? ' (' + esc(d.note) + ')' : ''}</li>`).join('') + '</ul>'
+      : (a.reviewed ? 'People and judges agree on every reviewed run.' : 'No reviews yet. Open an experiment and mark a few cases pass or fail.');
+  }
+
+  async function addExample() {
+    showError(null);
+    let ex;
+    try { ex = JSON.parse($('new-example').value); }
+    catch (err) { showError(`Case is not valid JSON: ${err.message}`); return; }
+    try { await post('/api/v1/evals/dataset', ex); $('new-example').value = ''; await loadDataset(); toast('Case added.'); }
+    catch (err) { showError(err.message); }
+  }
+  async function removeExample(id) {
+    try { await fetchJson(`/api/v1/evals/dataset/${encodeURIComponent(id)}`, { method: 'DELETE' }); await loadDataset(); toast('Case removed.'); }
+    catch (err) { showError(err.message); }
+  }
+  async function resetAll() {
+    if (!confirm('Reset the cases, configs and the whole experiment log to the starting state?')) return;
+    try {
+      await post('/api/v1/evals/dataset/reset', {});
+      currentExp = null; $('exp-detail').classList.add('hidden');
+      await Promise.all([loadDataset(), loadConfigs(), loadExperiments(), loadAgreement()]);
+      toast('Reset to the seed set.');
+    } catch (err) { showError(err.message); }
+  }
+
+  async function loadRuns() {
+    try {
+      const data = await fetchJson('/api/v1/live/runs');
+      $('run-select').innerHTML = data.runs.length
+        ? data.runs.map(r => `<option value="${esc(r.run_id)}">${esc(r.run_id)}: ${esc(r.final_state)} / ${esc((r.final_output || {}).status)}</option>`).join('')
+        : '<option value="">No runs yet. Run something in the Playground first.</option>';
+    } catch (err) { showError(err.message); }
+  }
+  async function addFromRun() {
+    showError(null);
+    const status = $('fr-status').value.trim();
+    const expect = { final_state: $('fr-state').value };
+    if (status) expect.output_status = status;
+    try {
+      await post('/api/v1/evals/dataset/from-run', { run_id: $('run-select').value, example_id: $('fr-id').value.trim(), title: $('fr-title').value.trim(), expect });
+      await loadDataset();
+      toast('Run added as a case.');
+    } catch (err) { showError(err.message); }
+  }
+
+  async function loadConsoleUser() {
+    const me = await fetchJson('/api/v1/console/me');
+    if (!me.auth_enabled || !me.username) return;
+    $('user-name').textContent = me.username;
+    $('user-initial').textContent = me.username.slice(0, 1).toUpperCase();
+    $('user-box').classList.remove('hidden');
+    $('logout-btn').onclick = async () => {
+      await fetch('/api/v1/console/logout', { method: 'POST', credentials: 'same-origin' });
+      location.href = '/login';
+    };
+  }
+
+  Object.assign(window, { loadConfigIntoEditor, runExperiment, resetAll, addExample, addFromRun, loadRuns, hideTrace });
+  (async function init() {
+    try {
+      await loadConsoleUser();
+      await Promise.all([loadConfigs(), loadDataset(), loadExperiments(), loadAgreement(), loadRuns()]);
+      if (experiments.length) await showExperiment(experiments[experiments.length - 1].id);
+    } catch (err) { showError(`Could not load the eval loop. ${err.message}`); }
+  })();
+}
+</script>
+</body>
+</html>

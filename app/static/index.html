@@ -1,0 +1,1086 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AgentOps Platform console</title>
+  <meta name="claude:search" content="Operator console for the AgentOps Platform, a governance layer for AI agents. Shows pending approvals with approve and reject, connected agent API keys, every guarded agent decision with its outcome, a playground that runs a request through the governance route step by step, and run history. Also called a control plane, admin dashboard or approval inbox." />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231d7ff3'/%3E%3Cpath d='M9 22l7-13 7 13M12 17h8' stroke='white' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap" />
+  <link rel="stylesheet" href="/assets/console.css" />
+  <style>
+    /* ---------- Hero banner (sky-blue + low-poly geometric accents) ---------- */
+    .hero {
+      position: relative;
+      overflow: hidden;
+      border-radius: 22px;
+      padding: 28px 28px 66px;
+      background: var(--grad-hero);
+      color: #fff;
+      box-shadow: var(--shadow-lg);
+      margin-bottom: -40px;
+    }
+    .hero-poly {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      opacity: .22;
+    }
+    .hero-inner {
+      position: relative;
+      z-index: 1;
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 18px;
+      flex-wrap: wrap;
+    }
+    .hero-eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 12px;
+      font-weight: 650;
+      letter-spacing: .04em;
+      text-transform: uppercase;
+      padding: 4px 11px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, .18);
+      backdrop-filter: blur(8px);
+      border: 1px solid rgba(255, 255, 255, .28);
+      margin-bottom: 10px;
+    }
+    .hero-eyebrow i { width: 7px; height: 7px; border-radius: 50%; background: #6ee7b7; box-shadow: 0 0 8px #6ee7b7; }
+    .hero h1 { color: #fff; font-size: clamp(24px, 3vw, 32px); font-weight: 750; letter-spacing: -.03em; }
+    .hero p { color: rgba(255, 255, 255, .9); margin-top: 6px; max-width: 58ch; font-size: 14.5px; }
+    .hero-acts { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+    .btn.hero-btn {
+      background: #fff;
+      color: var(--blue-ink);
+      border-color: transparent;
+      box-shadow: 0 10px 24px -8px rgba(10, 45, 95, .35);
+    }
+    .btn.hero-btn:hover { background: #f8fbff; color: var(--blue-ink); transform: translateY(-1px); }
+    .btn.hero-ghost {
+      background: rgba(255, 255, 255, .16);
+      color: #fff;
+      border-color: rgba(255, 255, 255, .32);
+      backdrop-filter: blur(8px);
+    }
+    .btn.hero-ghost:hover { background: rgba(255, 255, 255, .25); color: #fff; }
+    .hero-live {
+      font-size: 12px;
+      font-weight: 600;
+      color: rgba(255, 255, 255, .88);
+      background: rgba(15, 23, 42, .16);
+      padding: 5px 11px;
+      border-radius: 999px;
+    }
+
+    /* Overlapping KPI strip */
+    .kpis-float {
+      position: relative;
+      z-index: 2;
+      padding: 0 14px;
+    }
+    @media (max-width: 700px) {
+      .hero { padding: 22px 18px 54px; }
+      .kpis-float { padding: 0; }
+    }
+    .kpi-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .kpi-ico {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      background: var(--blue-soft);
+      color: var(--blue);
+      display: grid;
+      place-items: center;
+      box-shadow: 0 4px 10px rgba(29, 127, 243, .12);
+      flex: none;
+    }
+    .kpi-ico svg { width: 17px; height: 17px; }
+    .kpi-ico.ok { background: var(--green-soft); color: var(--green-ink); box-shadow: 0 4px 10px rgba(16, 185, 129, .12); }
+    .kpi-ico.bad { background: var(--red-soft); color: var(--red-ink); box-shadow: 0 4px 10px rgba(239, 68, 68, .12); }
+    .kpi-ico.warn { background: var(--amber-soft); color: var(--amber-ink); box-shadow: 0 4px 10px rgba(245, 158, 11, .14); }
+
+    /* ---------- Custom Charts (radial ring + blue gradient area card) ---------- */
+    .radial-wrap {
+      display: grid;
+      grid-template-columns: 136px minmax(0, 1fr);
+      gap: 18px;
+      align-items: center;
+      margin-bottom: 14px;
+    }
+    @media (max-width: 520px) { .radial-wrap { grid-template-columns: minmax(0, 1fr); justify-items: center; } }
+    .donut-box { position: relative; width: 132px; height: 132px; display: grid; place-items: center; }
+    .donut-box svg { width: 132px; height: 132px; transform: rotate(-90deg); filter: drop-shadow(0 8px 18px rgba(29, 127, 243, .22)); }
+    .donut-center { position: absolute; text-align: center; }
+    .donut-center b { display: block; font-size: 26px; font-weight: 750; letter-spacing: -.03em; color: var(--ink); line-height: 1; }
+    .donut-center span { font-size: 11.5px; font-weight: 600; color: var(--muted); }
+
+    .mix { display: flex; height: 11px; border-radius: 999px; overflow: hidden; background: var(--sunken); margin: 4px 0 14px; }
+    .mix span { display: block; height: 100%; transition: width .35s ease; }
+    .legend { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 14px; }
+    .legend div {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      color: var(--ink-2);
+      background: var(--sunken);
+      padding: 6px 10px;
+      border-radius: 10px;
+    }
+    .legend i { width: 9px; height: 9px; border-radius: 3px; flex: none; }
+    .legend b { margin-left: auto; font-variant-numeric: tabular-nums; color: var(--ink); }
+
+    /* Vibrant blue gradient telemetry card (Pin 1 cards 17 & 25) */
+    .grad-panel {
+      background: var(--grad-card);
+      color: #fff;
+      border: 0;
+      box-shadow: var(--shadow-lg);
+      overflow: hidden;
+      position: relative;
+    }
+    .grad-panel .card-h { border-bottom-color: rgba(255, 255, 255, .18); }
+    .grad-panel .card-h h2 { color: #fff; }
+    .grad-panel .card-h p { color: rgba(255, 255, 255, .82); }
+    .grad-inner {
+      background: #fff;
+      color: var(--ink);
+      border-radius: 14px;
+      padding: 14px 16px;
+      box-shadow: 0 14px 32px -10px rgba(7, 35, 82, .35);
+    }
+    .spark-svg { width: 100%; height: 84px; display: block; overflow: visible; }
+    .bars { display: grid; gap: 10px; margin-top: 12px; }
+    .bar-row { display: grid; grid-template-columns: 104px minmax(0, 1fr) 36px; gap: 10px; align-items: center; font-size: 13px; }
+    .bar-row .track { height: 9px; background: var(--sunken); border-radius: 999px; overflow: hidden; }
+    .bar-row .track span { display: block; height: 100%; background: linear-gradient(90deg, #38bdf8, #1d7ff3); border-radius: 999px; }
+    .bar-row b { text-align: right; font-variant-numeric: tabular-nums; color: var(--ink); }
+
+    /* 4-step geometric onboarding flow (Pin 2 "HOW TO BOOK" style) */
+    .flow4 {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 14px;
+    }
+    @media (max-width: 900px) { .flow4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    @media (max-width: 520px) { .flow4 { grid-template-columns: minmax(0, 1fr); } }
+    .flow-step {
+      position: relative;
+      background: var(--sunken);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 14px;
+      display: grid;
+      gap: 8px;
+      align-content: start;
+    }
+    .flow-badge {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      color: var(--blue);
+      font-weight: 750;
+      font-size: 14px;
+      display: grid;
+      place-items: center;
+      box-shadow: 0 6px 14px rgba(29, 127, 243, .14);
+    }
+    .flow-step b { font-size: 13.5px; color: var(--ink); }
+    .flow-step p { font-size: 12.5px; color: var(--muted); line-height: 1.45; }
+
+    /* ---------- Inbox, route, playground ---------- */
+    .req { padding: 15px 20px; border-bottom: 1px solid var(--line); display: grid; gap: 8px; }
+    .req:last-child { border-bottom: 0; }
+    .req-top { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; align-items: center; }
+    .req-who { font-size: 14px; color: var(--ink-2); }
+    .req-who b { color: var(--ink); }
+    .req-meta { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12.5px; color: var(--muted); }
+    .req-payload { font-family: var(--mono); font-size: 12px; background: var(--sunken); border: 1px solid var(--line); border-radius: 10px; padding: 9px 11px; color: var(--ink-2); overflow-wrap: anywhere; max-height: 84px; overflow: auto; }
+    .req-acts { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .quorum { display: inline-flex; gap: 4px; align-items: center; }
+    .quorum i { width: 18px; height: 6px; border-radius: 3px; background: var(--line-strong); }
+    .quorum i.on { background: var(--green); }
+
+    .route { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(76px, 1fr); gap: 0; padding: 22px 18px 18px; overflow-x: auto; }
+    .node { position: relative; display: grid; justify-items: center; gap: 8px; text-align: center; font-size: 12px; color: var(--ink-2); padding: 0 4px; }
+    .node::before { content: ""; position: absolute; top: 17px; left: -50%; width: 100%; height: 2px; background: var(--line); z-index: 0; }
+    .node:first-child::before { display: none; }
+    .node.done::before { background: #6ee7b7; }
+    .node .ring { position: relative; z-index: 1; width: 38px; height: 38px; border-radius: 50%; display: grid; place-items: center; background: var(--surface); border: 2px solid var(--line-strong); color: var(--muted); box-shadow: 0 4px 10px rgba(15, 45, 90, .06); }
+    .node .ring svg { width: 16px; height: 16px; }
+    .node.PASSED .ring { border-color: var(--green); color: var(--green-ink); background: var(--green-soft); }
+    .node.REDACTED .ring, .node.AWAITING_APPROVAL .ring { border-color: var(--amber); color: var(--amber-ink); background: var(--amber-soft); }
+    .node.BLOCKED .ring, .node.FAILED .ring { border-color: var(--red); color: var(--red-ink); background: var(--red-soft); box-shadow: 0 0 0 4px var(--red-soft); }
+    .node.COMPENSATED .ring { border-color: #8b5cf6; color: var(--violet-ink); background: var(--violet-soft); }
+    .node.AWAITING_APPROVAL .ring { box-shadow: 0 0 0 4px var(--amber-soft); animation: pulse 1.6s ease-in-out infinite; }
+    @keyframes pulse { 50% { box-shadow: 0 0 0 7px rgba(245, 158, 11, .14); } }
+    .node span { line-height: 1.3; }
+
+    .steps { display: grid; }
+    .step { border-top: 1px solid var(--line); padding: 12px 20px; }
+    .step summary { display: grid; grid-template-columns: 26px minmax(0, 1fr) auto auto; gap: 10px; align-items: center; }
+    .step summary::before { display: none; }
+    .step .n { width: 24px; height: 24px; border-radius: 50%; background: var(--blue-soft); display: grid; place-items: center; font-size: 12px; font-weight: 700; color: var(--blue-ink); }
+    .step .t b { display: block; color: var(--ink); font-weight: 650; font-size: 14px; }
+    .step .t span { display: block; font-size: 12.5px; color: var(--muted); font-weight: 400; }
+    .step .ms { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .io { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 12px 0 2px 36px; }
+    .io .label { margin: 0 0 4px; font-size: 12px; color: var(--muted); }
+    @media (max-width: 700px) { .io { grid-template-columns: minmax(0, 1fr); margin-left: 0; } .step summary { grid-template-columns: 26px minmax(0, 1fr) auto; } .step .ms { display: none; } }
+
+    .scen { display: grid; gap: 7px; }
+    .scen button { display: grid; grid-template-columns: 10px minmax(0, 1fr); gap: 10px; align-items: start; text-align: left; font: inherit; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); cursor: pointer; color: var(--ink-2); transition: border-color .15s, background .15s; }
+    .scen button:hover { border-color: var(--line-strong); background: #f8fbff; }
+    .scen button.active { border-color: var(--blue); background: var(--blue-soft); }
+    .scen i { width: 8px; height: 8px; border-radius: 50%; margin-top: 6px; }
+    .scen b { display: block; font-size: 13.5px; color: var(--ink); font-weight: 650; }
+    .scen span { display: block; font-size: 12.5px; color: var(--muted); line-height: 1.4; }
+    .summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-bottom: 1px solid var(--line); }
+    .summary > div { padding: 14px 18px; border-right: 1px solid var(--line); }
+    .summary > div:last-child { border-right: 0; }
+    .route:empty { display: none; }
+    .summary .k { font-size: 12px; color: var(--muted); font-weight: 600; }
+    .summary .v { font-size: 15px; font-weight: 650; margin-top: 4px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+    @media (max-width: 700px) { .summary { grid-template-columns: repeat(2, minmax(0, 1fr)); } .summary > div:nth-child(2) { border-right: 0; } .summary > div:nth-child(-n+2) { border-bottom: 1px solid var(--line); } }
+    .appr { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; align-items: center; padding: 12px 18px; background: var(--amber-soft); border-bottom: 1px solid #fde68a; }
+    .appr b { color: var(--amber-ink); }
+    .appr p { font-size: 12.5px; color: var(--amber-ink); margin-top: 2px; }
+    .dag { display: flex; gap: 12px; overflow-x: auto; padding: 16px 18px; }
+    .dag-stage { min-width: 170px; background: var(--sunken); border: 1px solid var(--line); border-radius: 12px; padding: 10px; display: grid; gap: 8px; align-content: start; }
+    .dag-stage h4 { font-size: 12px; color: var(--muted); font-weight: 650; }
+    .dag-node { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; font-size: 12.5px; }
+    .dag-node b { display: block; font-family: var(--mono); font-size: 12px; }
+    .tabbar { display: flex; gap: 2px; padding: 0 14px; border-bottom: 1px solid var(--line); overflow-x: auto; }
+    .tabbar button { font: inherit; font-size: 13.5px; font-weight: 500; color: var(--muted); background: none; border: 0; border-bottom: 2px solid transparent; padding: 11px 12px; cursor: pointer; white-space: nowrap; }
+    .tabbar button.active { color: var(--blue-ink); border-bottom-color: var(--blue); font-weight: 650; }
+    dialog { border: 1px solid var(--line); border-radius: 18px; padding: 0; width: min(440px, calc(100vw - 32px)); box-shadow: var(--shadow-lg); color: var(--ink); }
+    dialog::backdrop { background: rgba(15, 23, 42, .4); backdrop-filter: blur(4px); }
+    dialog form { padding: 22px; }
+    dialog h2 { margin-bottom: 4px; }
+    dialog .actions { justify-content: flex-end; margin-top: 16px; }
+  </style>
+</head>
+<body>
+<div class="shell">
+  <aside class="side" aria-label="Console navigation">
+    <a class="logo" href="#overview">
+      <svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#0b6bcb"/><stop offset="100%" stop-color="#38bdf8"/></linearGradient></defs><rect width="32" height="32" rx="10" fill="url(#lg)"/><path d="M9 22l7-13 7 13M12 17h8" stroke="#fff" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span>AgentOps<small>Governance Control Plane</small></span>
+    </a>
+    <div class="nav-group">Operate</div>
+    <button class="nav" data-view="overview"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>Overview</button>
+    <button class="nav" data-view="approvals"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.5 5.1L2 12v6a2 2 0 002 2h16a2 2 0 002-2v-6l-3.5-6.9A2 2 0 0016.7 4H7.3a2 2 0 00-1.8 1.1z"/></svg>Approvals<span class="num" id="nav-inbox">0</span></button>
+    <button class="nav" data-view="agents"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 8V4M9 14h.01M15 14h.01"/></svg>Agents &amp; activity</button>
+    <button class="nav" data-view="settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 01-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 012.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z"/></svg>Settings &amp; Admin</button>
+    <div class="nav-group">Explore</div>
+    <button class="nav" data-view="playground"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 4 20 12 6 20 6 4"/></svg>Playground</button>
+    <button class="nav" data-view="runs"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 109-9 9.7 9.7 0 00-6.7 2.7L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/></svg>Run history</button>
+    <a class="nav" href="/evals"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3 8-8"/><path d="M20 12v6a2 2 0 01-2 2H6a2 2 0 01-2-2V6a2 2 0 012-2h9"/></svg>Eval loop</a>
+    <a class="nav" href="/architecture"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></svg>How it works</a>
+    <a class="nav" href="/landing"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 01-2 2H5a2 2 0 01-2-2z"/></svg>Product landing</a>
+    <div class="side-foot">
+      <div class="status" title="API health"><i class="dot" id="health-dot"></i><span id="health-text">Checking API…</span></div>
+      <div class="user hidden" id="user-box"><div class="avatar" id="user-initial">?</div><div><b id="user-name"></b><span>Operator</span></div>
+        <button class="btn ghost sm" id="logout-btn" title="Sign out" onclick="signOut()" style="margin-left:auto">Sign out</button></div>
+    </div>
+  </aside>
+
+  <main class="main"><div class="wrap">
+    <div id="error-banner" class="banner err hidden" role="alert"></div>
+
+    <!-- ============ OVERVIEW ============ -->
+    <section id="view-overview" class="view">
+      <div class="hero">
+        <!-- Subtle low-poly geometric origami backdrop -->
+        <svg class="hero-poly" viewBox="0 0 1200 260" preserveAspectRatio="none" aria-hidden="true">
+          <polygon points="0,260 220,120 420,260" fill="#ffffff" fill-opacity=".28"/>
+          <polygon points="220,120 480,70 420,260" fill="#ffffff" fill-opacity=".16"/>
+          <polygon points="480,70 760,180 420,260" fill="#ffffff" fill-opacity=".22"/>
+          <polygon points="760,180 980,60 1200,200 1200,260" fill="#ffffff" fill-opacity=".30"/>
+          <polygon points="980,60 1200,30 1200,200" fill="#ffffff" fill-opacity=".14"/>
+          <path d="M890 42 L955 24 L922 72 Z" fill="#ffffff" fill-opacity=".7"/>
+          <path d="M890 42 L922 72 L916 54 Z" fill="#dbeafe" fill-opacity=".7"/>
+        </svg>
+        <div class="hero-inner">
+          <div>
+            <div class="hero-eyebrow"><i></i>Live Governance Telemetry</div>
+            <h1>AgentOps Platform</h1>
+            <p>Every agent action inspected in real time—policy checks, secret redaction, and human sign-off before execution.</p>
+          </div>
+          <div class="hero-acts">
+            <span class="hero-live" id="refreshed">Live, refreshes every 4 s</span>
+            <button class="btn hero-btn" data-goto="playground">Run Playground</button>
+            <button class="btn hero-ghost" data-goto="approvals">Review Inbox</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="kpis kpis-float">
+        <div class="card kpi" id="kpi-wait-card">
+          <div class="kpi-head"><div class="k">Waiting for approval</div><div class="kpi-ico warn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></div></div>
+          <div class="v" id="kpi-wait">0</div>
+          <div class="s" id="kpi-wait-s">Nothing paused</div>
+        </div>
+        <div class="card kpi">
+          <div class="kpi-head"><div class="k">Allowed</div><div class="kpi-ico ok"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M5 12l5 5 9-10"/></svg></div></div>
+          <div class="v" id="kpi-allow">0</div>
+          <div class="s" id="kpi-allow-s">of recent decisions</div>
+        </div>
+        <div class="card kpi">
+          <div class="kpi-head"><div class="k">Blocked</div><div class="kpi-ico bad"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9.5 9.5l5 5M14.5 9.5l-5 5"/></svg></div></div>
+          <div class="v" id="kpi-deny">0</div>
+          <div class="s" id="kpi-deny-s">by policy or a reviewer</div>
+        </div>
+        <div class="card kpi">
+          <div class="kpi-head"><div class="k">Connected agents</div><div class="kpi-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 8V4M9 14h.01M15 14h.01"/></svg></div></div>
+          <div class="v" id="kpi-keys">0</div>
+          <div class="s" id="kpi-keys-s">API keys configured</div>
+        </div>
+      </div>
+
+      <div class="grid g-main">
+        <div class="stack">
+          <div class="card">
+            <div class="card-h"><div><h2>Needs your <span class="accent-txt">decision</span></h2><p>Two different reviewers must approve; one rejection ends the request.</p></div><button class="btn sm" data-goto="approvals">Open inbox</button></div>
+            <div id="ov-inbox"></div>
+          </div>
+          <div class="card">
+            <div class="card-h"><div><h2>Recent agent <span class="accent-txt">activity</span></h2><p>From the SDK, framework plug-ins and the MCP gateway.</p></div><button class="btn sm" data-goto="agents">View all</button></div>
+            <div class="tbl-wrap" id="ov-activity"></div>
+          </div>
+          <div class="card">
+            <div class="card-h"><div><h2>Connect an <span class="accent-txt">agent</span></h2><p>Four steps from API key to governed execution.</p></div></div>
+            <div class="card-b">
+              <div class="flow4">
+                <div class="flow-step"><div class="flow-badge">1</div><b>Create an API key</b><p><code>python scripts/create_api_key.py --label my-agent</code></p></div>
+                <div class="flow-step"><div class="flow-badge">2</div><b>Attach SDK or MCP</b><p>Use <code>@guard.protect</code>, <code>guard_tools()</code>, or <code>agentops-mcp-gateway</code>.</p></div>
+                <div class="flow-step"><div class="flow-badge">3</div><b>Route &amp; scrub</b><p>Every action passes policy, PII scrubbing, and residency checks.</p></div>
+                <div class="flow-step"><div class="flow-badge">4</div><b>Approve &amp; audit</b><p>High-risk calls pause in Approvals with immutable logs.</p></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="stack">
+          <div class="card">
+            <div class="card-h"><div><h2>Decision <span class="accent-txt">mix</span></h2><p id="mix-sub">Last 0 decisions</p></div></div>
+            <div class="card-b">
+              <div class="radial-wrap">
+                <div class="donut-box" aria-label="Allow rate gauge">
+                  <svg viewBox="0 0 120 120">
+                    <defs>
+                      <linearGradient id="ringGrad" x1="0" y1="0" x2="1" y2="1">
+                        <stop offset="0%" stop-color="#38bdf8"/>
+                        <stop offset="55%" stop-color="#1d7ff3"/>
+                        <stop offset="100%" stop-color="#06b6d4"/>
+                      </linearGradient>
+                    </defs>
+                    <circle cx="60" cy="60" r="46" fill="none" stroke="#e2ecf7" stroke-width="12"/>
+                    <circle id="donut-arc" cx="60" cy="60" r="46" fill="none" stroke="url(#ringGrad)" stroke-width="12" stroke-linecap="round" stroke-dasharray="289.03" stroke-dashoffset="289.03" style="transition:stroke-dashoffset .5s ease"/>
+                  </svg>
+                  <div class="donut-center"><b id="donut-pct">0%</b><span>Allowed</span></div>
+                </div>
+                <div>
+                  <div class="mix" id="mix"></div>
+                  <div class="legend" id="mix-legend"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card grad-panel">
+            <div class="card-h"><div><h2>Telemetry by source</h2><p>Live distribution across SDK, plug-ins &amp; gateway</p></div></div>
+            <div class="card-b">
+              <div class="grad-inner">
+                <svg class="spark-svg" id="spark-svg" viewBox="0 0 320 84" preserveAspectRatio="none" aria-hidden="true">
+                  <defs>
+                    <linearGradient id="areaGrad" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stop-color="#1d7ff3" stop-opacity=".35"/>
+                      <stop offset="100%" stop-color="#38bdf8" stop-opacity=".02"/>
+                    </linearGradient>
+                  </defs>
+                  <path id="spark-area" d="M0,74 L320,74 L320,84 L0,84 Z" fill="url(#areaGrad)"/>
+                  <path id="spark-line" d="M0,74 L320,74" fill="none" stroke="#1d7ff3" stroke-width="2.5" stroke-linecap="round"/>
+                  <g id="spark-pins"></g>
+                </svg>
+                <div class="bars" id="by-source"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ APPROVALS ============ -->
+    <section id="view-approvals" class="view hidden">
+      <div class="top">
+        <div><h1>Approvals</h1><p>Agent actions paused for human sign-off. Requests expire after 15 minutes without a decision.</p></div>
+        <div class="actions" id="reviewer-box"><label for="reviewer" style="margin:0">Reviewing as</label><input id="reviewer" value="reviewer-alice" style="width:170px" /></div>
+      </div>
+      <div class="card" id="inbox-list"></div>
+    </section>
+
+    <!-- ============ AGENTS ============ -->
+    <section id="view-agents" class="view hidden">
+      <div class="top"><div><h1>Agents &amp; activity</h1><p>Every API key, and every decision made for the agents using them.</p></div></div>
+      <div class="stack">
+        <div class="card">
+          <div class="card-h"><div><h2>API keys</h2><p>Tenant and roles come from the key, never from the agent's request.</p></div><span class="pill plain" id="keys-count">0 keys</span></div>
+          <div class="tbl-wrap" id="keys-list"></div>
+        </div>
+        <div class="card">
+          <div class="card-h"><div><h2>Decisions</h2><p id="act-sub">Most recent first</p></div>
+            <div class="actions"><div class="seg" id="act-filter"><button class="active" data-f="all">All</button><button data-f="allow">Allowed</button><button data-f="deny">Blocked</button><button data-f="pending">Pending</button></div>
+              <input class="search" id="act-search" placeholder="Search agent or action" /></div></div>
+          <div class="tbl-wrap" id="activity-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ PLAYGROUND ============ -->
+    <section id="view-playground" class="view hidden">
+      <div class="top"><div><h1>Playground</h1><p>Send one request through the full governance route and inspect every checkpoint. Nothing here touches real systems.</p></div></div>
+      <div class="grid g-play">
+        <div class="card">
+          <div class="card-h"><div><h2>Request</h2><p>Start from a scenario, then edit anything.</p></div></div>
+          <div class="card-b">
+            <div class="scen" id="presets"></div>
+            <details style="margin-top:14px" id="req-details">
+              <summary>Edit request details</summary>
+              <div class="row2">
+                <div><label for="agent_id">Agent ID</label><input id="agent_id" value="agent-analyst-01" /></div>
+                <div><label for="tenant_id">Tenant ID</label><input id="tenant_id" value="tenant-acme" /></div>
+                <div><label for="roles">Roles</label><input id="roles" value="analyst" /></div>
+                <div><label for="target_region">Region</label><select id="target_region"><option value="us-east-1">us-east-1</option><option value="eu-central-1">eu-central-1</option><option value="ap-south-1">ap-south-1 (restricted)</option></select></div>
+                <div><label for="action">Action</label><input id="action" value="data:analyze" /></div>
+                <div><label for="resource">Resource</label><input id="resource" value="dataset://sales-q4" /></div>
+              </div>
+              <label for="estimated_tokens">Estimated tokens</label><input id="estimated_tokens" type="number" value="500" min="1" />
+              <label for="payload">Payload</label><textarea id="payload">Summarize Q4 customer retention metrics.</textarea>
+              <div style="margin-top:10px">
+                <label class="check"><input type="checkbox" id="require_approval" /> Require 2-of-2 approval</label>
+                <label class="check"><input type="checkbox" id="requested_gpu" /> Request GPU</label>
+                <label class="check"><input type="checkbox" id="is_user_code" /> Untrusted user code</label>
+                <label class="check"><input type="checkbox" id="simulate_cycle" /> Simulate a workflow cycle</label>
+                <label class="check"><input type="checkbox" id="simulate_saga_failure" /> Simulate a failure and rollback</label>
+              </div>
+            </details>
+            <button class="btn primary block" id="run-btn" style="margin-top:16px" onclick="runLive()">Run request</button>
+          </div>
+        </div>
+
+        <div class="card" id="result-card">
+          <div class="summary">
+            <div><div class="k">Final state</div><div class="v" id="st-state">—</div></div>
+            <div><div class="k">Run</div><div class="v mono" id="st-run" style="font-size:13px">—</div></div>
+            <div><div class="k">Duration</div><div class="v" id="st-time">—</div></div>
+            <div><div class="k">Audit events</div><div class="v" id="st-audit">—</div></div>
+          </div>
+          <div id="approval-box" class="appr hidden">
+            <div><b>Waiting for 2 approvals</b><p id="approval-info"></p></div>
+            <div class="actions">
+              <button class="btn ok sm" id="btn-sign-1" onclick="signQuorum('reviewer-alice')">Sign as reviewer-alice</button>
+              <button class="btn ok sm" id="btn-sign-2" onclick="signQuorum('reviewer-bob')">Sign as reviewer-bob</button>
+            </div>
+          </div>
+          <div class="route" id="route"></div>
+          <div class="tabbar" role="tablist">
+            <button class="active" data-tab="trace">Steps</button>
+            <button data-tab="output">Final output</button>
+            <button data-tab="dag">Workflow stages</button>
+            <button data-tab="audit">Audit events</button>
+          </div>
+          <div id="tab-trace"><div class="steps" id="steps-container"><div class="empty"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><polygon points="6 4 20 12 6 20 6 4"/></svg><b>No run yet</b>Pick a scenario on the left, or edit the request and press Run.</div></div></div>
+          <div id="tab-output" class="hidden"><div class="card-b">
+            <div class="actions" style="margin-bottom:10px"><button class="btn sm" onclick="downloadReport('json')">Download JSON</button><button class="btn sm" onclick="downloadReport('md')">Download Markdown</button></div>
+            <pre class="json" id="final-output-pre">{}</pre></div></div>
+          <div id="tab-dag" class="hidden"><div id="dag-container" class="dag"></div></div>
+          <div id="tab-audit" class="hidden"><div class="card-b"><pre class="json" id="audit-pre">[]</pre></div></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ RUNS ============ -->
+    <section id="view-runs" class="view hidden">
+      <div class="top"><div><h1>Run history</h1><p>The last 50 runs through the governance route, from the playground and from connected agents. Select one to inspect it.</p></div>
+        <button class="btn" onclick="loadHistory()">Refresh</button></div>
+      <div class="card"><div class="tbl-wrap" id="history-list"></div></div>
+    </section>
+
+    <!-- ============ SETTINGS & ADMIN ============ -->
+    <section id="view-settings" class="view hidden">
+      <div class="top">
+        <div><h1>Settings &amp; <span class="accent-txt">Admin</span></h1><p>Manage team users &amp; invites, agent API keys, tenant guard policies, and usage limits.</p></div>
+        <div class="actions"><button class="btn" onclick="loadSettings()">Refresh</button><a class="btn primary" href="/api/v1/guard/console/export" target="_blank">Export Tenant JSON</a></div>
+      </div>
+      <div id="settings-auth-note" class="banner warn hidden">Local demo mode is active (<code>AGENTOPS_DASHBOARD_AUTH=off</code>). Sign in as a tenant admin with auth enabled to invite users, mint DB keys, or save custom policies.</div>
+      <div class="grid g2">
+        <div class="card">
+          <div class="card-h"><div><h2>Team &amp; User Invites</h2><p>Invite operators and reviewers into your tenant.</p></div></div>
+          <div class="card-b">
+            <div class="row2">
+              <div><label for="inv-email">Email (optional)</label><input id="inv-email" placeholder="alice@company.com" /></div>
+              <div><label for="inv-role">Role</label><select id="inv-role"><option value="reviewer">reviewer</option><option value="admin">admin</option></select></div>
+            </div>
+            <button class="btn primary sm" style="margin-top:12px" onclick="createInvite()">Create invite</button>
+            <div id="inv-token-box" class="banner warn hidden" style="margin-top:12px"></div>
+            <div id="inv-list" style="margin-top:14px"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-h"><div><h2>Agent API Keys</h2><p>Create or revoke database-backed API keys.</p></div></div>
+          <div class="card-b">
+            <div class="row2">
+              <div><label for="key-label">Key label</label><input id="key-label" placeholder="prod-billing-agent" /></div>
+              <div><label for="key-roles">Roles (comma-separated)</label><input id="key-roles" value="agent, analyst" /></div>
+            </div>
+            <button class="btn primary sm" style="margin-top:12px" onclick="createApiKey()">Generate API key</button>
+            <div id="key-secret-box" class="banner warn hidden" style="margin-top:12px"></div>
+            <div id="settings-keys-note" class="muted" style="font-size:12.5px;margin-top:10px">Active keys are also listed in Agents &amp; activity.</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-h"><div><h2>Tenant Guard Policy</h2><p id="pol-source">Policy rules enforced on every agent action.</p></div></div>
+          <div class="card-b">
+            <label for="pol-deny">Deny action prefixes (comma-separated)</label>
+            <input id="pol-deny" placeholder="shell:, raw_sql:" />
+            <label for="pol-appr">Approval-required prefixes</label>
+            <input id="pol-appr" placeholder="critical:, billing:" />
+            <label for="pol-reg">Allowed regions</label>
+            <input id="pol-reg" placeholder="us-east-1, eu-central-1" />
+            <button class="btn primary sm" style="margin-top:14px" onclick="savePolicy()">Save policy</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-h"><div><h2>Plan &amp; Monthly Usage</h2><p>Decision meter and subscription status.</p></div></div>
+          <div class="card-b" id="usage-box">
+            <p class="muted">Loading usage &amp; plan…</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div></main>
+</div>
+
+<dialog id="reject-dialog">
+  <form method="dialog" id="reject-form">
+    <h2>Reject this request?</h2>
+    <p class="muted" id="reject-what" style="font-size:13px"></p>
+    <label for="reject-reason">Reason (shown to the agent and kept in the audit trail)</label>
+    <textarea id="reject-reason" style="min-height:70px;font-family:inherit;font-size:14px" maxlength="500" placeholder="e.g. Not during business hours"></textarea>
+    <div class="actions"><button class="btn" value="cancel" formnovalidate>Cancel</button><button class="btn danger" value="ok" id="reject-ok">Reject request</button></div>
+  </form>
+</dialog>
+<div class="toasts" id="toasts" aria-live="polite"></div>
+
+<script>
+{
+  let currentApprovalId = null;
+  let lastRunResult = null;
+  let consoleUser = null;
+  let activity = [];
+  let actFilter = 'all';
+  let runsCache = [];
+
+  // Escape any value before it is placed into HTML (step text, payloads and ids can contain user input).
+  function esc(value) {
+    return String(value ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
+  }
+  // Only allow known-safe tokens inside class attributes.
+  function cls(value) { return String(value ?? '').replace(/[^A-Za-z0-9_-]/g, ''); }
+  const $ = id => document.getElementById(id);
+
+  function showError(message) {
+    const box = $('error-banner');
+    if (!message) { box.classList.add('hidden'); box.textContent = ''; return; }
+    box.textContent = message;
+    box.classList.remove('hidden');
+  }
+  function toast(text) {
+    const t = document.createElement('div');
+    t.className = 'toast'; t.textContent = text;
+    $('toasts').appendChild(t);
+    setTimeout(() => t.remove(), 3200);
+  }
+
+  // fetch + JSON with HTTP error handling (RFC 7807 problem+json aware).
+  async function fetchJson(url, opts) {
+    const r = await fetch(url, opts);
+    if (r.status === 401) {
+      location.href = '/login?next=' + encodeURIComponent(location.pathname);
+      throw new Error('Your session has ended. Redirecting to sign in…');
+    }
+    let body = null;
+    try { body = await r.json(); } catch { body = null; }
+    if (!r.ok) {
+      let msg = `Request failed (HTTP ${r.status})`;
+      if (body && body.detail) msg += `: ${typeof body.detail === 'string' ? body.detail : JSON.stringify(body.detail)}`;
+      if (body && Array.isArray(body.errors) && body.errors.length) msg += '\n' + body.errors.map(e => `- ${e.field}: ${e.message}`).join('\n');
+      throw new Error(msg);
+    }
+    return body;
+  }
+  const post = (url, data) => fetchJson(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
+
+  function ago(iso) {
+    if (!iso) return 'never';
+    const s = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000));
+    return s < 60 ? `${s}s ago` : s < 3600 ? `${Math.round(s / 60)}m ago` : s < 86400 ? `${Math.round(s / 3600)}h ago` : new Date(iso).toLocaleDateString();
+  }
+  const EMPTY_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.5 5.1L2 12v6a2 2 0 002 2h16a2 2 0 002-2v-6l-3.5-6.9A2 2 0 0016.7 4H7.3a2 2 0 00-1.8 1.1z"/></svg>';
+  const empty = (title, text) => `<div class="empty">${EMPTY_ICON}<b>${esc(title)}</b>${text}</div>`;
+  const STATUS_LABEL = { allow: 'Allowed', deny: 'Blocked', pending: 'Pending', expired: 'Expired' };
+
+  /* ---------------- views ---------------- */
+  const VIEWS = ['overview', 'approvals', 'agents', 'settings', 'playground', 'runs'];
+  function show(view) {
+    if (!VIEWS.includes(view)) view = 'overview';
+    VIEWS.forEach(v => $('view-' + v).classList.toggle('hidden', v !== view));
+    document.querySelectorAll('.nav[data-view]').forEach(b => b.classList.toggle('active', b.dataset.view === view));
+    if (location.hash !== '#' + view) history.replaceState(null, '', '#' + view);
+    if (view === 'runs') loadHistory();
+    if (view === 'settings') loadSettings();
+    // Open the playground on a real run, not an empty panel.
+    if (view === 'playground' && !lastRunResult) { const first = document.querySelector('#presets button'); if (first) first.click(); }
+    window.scrollTo({ top: 0 });
+  }
+  document.querySelectorAll('[data-view]').forEach(b => b.addEventListener('click', () => show(b.dataset.view)));
+  document.addEventListener('click', e => { const g = e.target.closest('[data-goto]'); if (g) show(g.dataset.goto); });
+  window.addEventListener('hashchange', () => show(location.hash.slice(1)));
+
+  /* ---------------- approvals ---------------- */
+  function reviewerName() { return consoleUser || $('reviewer').value.trim(); }
+  function inboxItem(a, compact) {
+    const signed = a.signatures || [];
+    const mine = consoleUser && signed.includes(consoleUser);
+    const bars = Array.from({ length: a.required_quorum }, (_, i) => `<i class="${i < signed.length ? 'on' : ''}"></i>`).join('');
+    return `<div class="req">
+      <div class="req-top"><div class="req-who"><b>${esc(a.agent_id)}</b> wants <span class="tag">${esc(a.action)}</span> on <span class="tag">${esc(a.resource)}</span></div>
+        <span class="quorum" title="${signed.length} of ${a.required_quorum} approvals">${bars}<span class="muted" style="font-size:12px;margin-left:4px">${signed.length}/${a.required_quorum}</span></span></div>
+      <div class="req-meta"><span>${esc(a.tenant_id)}</span><span>Waiting ${esc(Math.round(a.waiting_seconds / 60))} min</span><span>Expires in ${esc(Math.ceil(a.expires_in_seconds / 60))} min</span>${signed.length ? `<span>Approved by ${esc(signed.join(', '))}</span>` : ''}</div>
+      ${compact || !a.payload ? '' : `<div class="req-payload">${esc(a.payload)}</div>`}
+      <div class="req-acts"><button class="btn ok sm" data-sign="${esc(a.approval_id)}" ${mine ? 'disabled title="You already approved this"' : ''}>Approve</button>
+        <button class="btn danger sm" data-reject="${esc(a.approval_id)}" data-what="${esc(a.agent_id + ' → ' + a.action)}">Reject</button></div>
+    </div>`;
+  }
+  function renderInbox(items) {
+    const n = items.length;
+    $('nav-inbox').textContent = n;
+    $('nav-inbox').classList.toggle('hot', n > 0);
+    $('kpi-wait').textContent = n;
+    $('kpi-wait-card').classList.toggle('alert', n > 0);
+    $('kpi-wait-s').textContent = n ? `Oldest waiting ${Math.round(Math.max(...items.map(a => a.waiting_seconds)) / 60)} min` : 'Nothing paused';
+    $('inbox-list').innerHTML = n ? items.map(a => inboxItem(a, false)).join('') : empty('Inbox zero', 'Nothing is waiting for approval. Requests with risk="high", or matching a server approval rule, will appear here.');
+    $('ov-inbox').innerHTML = n ? items.slice(0, 3).map(a => inboxItem(a, true)).join('') + (n > 3 ? `<div class="req"><button class="btn sm" data-goto="approvals">See all ${n} requests</button></div>` : '') : empty('Nothing needs you', 'Paused agent actions will show up here.');
+  }
+  async function decide(id, kind, reason) {
+    const who = reviewerName();
+    if (!consoleUser && !who) { showError('Enter your reviewer name first.'); show('approvals'); $('reviewer').focus(); return; }
+    const body = kind === 'sign' ? { signature: `sig-${who}-ok` } : { reason: reason || '' };
+    if (!consoleUser) body.approver_id = who;
+    try {
+      const res = await post(`/api/v1/live/approvals/${encodeURIComponent(id)}/${kind}`, body);
+      toast(kind === 'reject' ? 'Request rejected.' : res.final_state === 'COMPLETED' ? 'Approved. The agent can go ahead.' : 'Approval recorded. One more reviewer needed.');
+      if (currentApprovalId === id) renderResult(res);
+      showError(null);
+    } catch (err) { showError(err.message); }
+    refreshOps();
+  }
+  let rejectId = null;
+  document.addEventListener('click', e => {
+    const s = e.target.closest('[data-sign]');
+    if (s) { s.disabled = true; decide(s.dataset.sign, 'sign'); return; }
+    const r = e.target.closest('[data-reject]');
+    if (r) { rejectId = r.dataset.reject; $('reject-what').textContent = r.dataset.what; $('reject-reason').value = ''; $('reject-dialog').showModal(); }
+  });
+  $('reject-dialog').addEventListener('close', () => {
+    if ($('reject-dialog').returnValue === 'ok' && rejectId) decide(rejectId, 'reject', $('reject-reason').value.trim());
+    rejectId = null;
+  });
+
+  /* ---------------- agents & activity + custom SVG charts ---------------- */
+  function activityRows(items, compact) {
+    if (!items.length) return empty('No decisions yet', 'Connect an agent with the SDK, a plug-in or the MCP gateway, and its actions will appear here.');
+    const head = compact ? '<tr><th>Agent</th><th>Action</th><th>Decision</th><th>When</th></tr>'
+      : '<tr><th>When</th><th>Agent</th><th>Via</th><th>Action</th><th>Decision</th><th>Reason</th><th>Outcome</th></tr>';
+    const rows = items.map(d => {
+      const pill = `<span class="pill ${cls(d.status)}">${esc(STATUS_LABEL[d.status] || d.status)}</span>`;
+      const out = d.result ? `<span class="pill ${cls(d.result.status)}">${esc(d.result.status)}</span>` : '<span class="muted">—</span>';
+      if (compact) return `<tr><td data-l="Agent"><b>${esc(d.agent_id)}</b><span class="sub">${esc(d.source)}</span></td><td data-l="Action"><span class="tag">${esc(d.action)}</span></td><td data-l="Decision">${pill}</td><td data-l="When" class="nowrap muted">${esc(ago(d.created_at))}</td></tr>`;
+      return `<tr><td data-l="When" class="nowrap muted">${esc(ago(d.created_at))}</td><td data-l="Agent"><b>${esc(d.agent_id)}</b><span class="sub">${esc(d.tenant_id)}</span></td>
+        <td data-l="Via"><span class="pill plain">${esc(d.source)}</span></td><td data-l="Action"><span class="tag">${esc(d.action)}</span><span class="sub">${esc(d.resource)}</span></td>
+        <td data-l="Decision">${pill}</td><td data-l="Reason" style="max-width:340px">${esc(d.reason)}</td><td data-l="Outcome">${out}</td></tr>`;
+    }).join('');
+    return `<table class="stack-tbl"><thead>${head}</thead><tbody>${rows}</tbody></table>`;
+  }
+
+  function renderSparkline(decisions) {
+    const bins = 8;
+    const counts = new Array(bins).fill(0);
+    decisions.slice(0, 64).forEach((d, i) => { counts[bins - 1 - (i % bins)] += 1; });
+    const maxVal = Math.max(1, ...counts);
+    const w = 320, h = 72, pad = 10;
+    const pts = counts.map((v, i) => {
+      const x = (i / (bins - 1)) * (w - pad * 2) + pad;
+      const y = h - (v / maxVal) * (h - 20);
+      return [x, Math.round(y * 10) / 10];
+    });
+    const linePath = pts.map((p, i) => (i === 0 ? `M${p[0]},${p[1]}` : `L${p[0]},${p[1]}`)).join(' ');
+    const areaPath = `${linePath} L${pts[pts.length - 1][0]},84 L${pts[0][0]},84 Z`;
+    $('spark-line').setAttribute('d', linePath);
+    $('spark-area').setAttribute('d', areaPath);
+    $('spark-pins').innerHTML = pts.map(p => `<circle cx="${p[0]}" cy="${p[1]}" r="3.5" fill="#fff" stroke="#1d7ff3" stroke-width="2"/>`).join('');
+  }
+
+  function renderActivity() {
+    const q = $('act-search').value.trim().toLowerCase();
+    const list = activity.filter(d => (actFilter === 'all' || d.status === actFilter) && (!q || `${d.agent_id} ${d.action} ${d.resource} ${d.source}`.toLowerCase().includes(q)));
+    $('activity-list').innerHTML = activityRows(list, false);
+    $('act-sub').textContent = `${list.length} of ${activity.length} recent decisions`;
+    $('ov-activity').innerHTML = activityRows(activity.slice(0, 7), true);
+
+    const counts = { allow: 0, deny: 0, pending: 0, expired: 0 };
+    activity.forEach(d => { counts[d.status] = (counts[d.status] || 0) + 1; });
+    const total = activity.length;
+    const allowPct = total ? Math.round(counts.allow / total * 100) : 0;
+    $('kpi-allow').textContent = counts.allow;
+    $('kpi-deny').textContent = counts.deny;
+    $('kpi-allow-s').textContent = total ? `${allowPct}% of ${total} recent decisions` : 'No decisions yet';
+    $('kpi-deny-s').textContent = total ? `${Math.round(counts.deny / total * 100)}% blocked by policy or a reviewer` : 'by policy or a reviewer';
+    $('mix-sub').textContent = `Last ${total} decision${total === 1 ? '' : 's'}`;
+
+    const circ = 289.03;
+    $('donut-arc').style.strokeDashoffset = (circ * (1 - allowPct / 100)).toFixed(2);
+    $('donut-pct').textContent = `${allowPct}%`;
+
+    const COLORS = { allow: 'var(--green)', deny: 'var(--red)', pending: 'var(--amber)', expired: 'var(--line-strong)' };
+    $('mix').innerHTML = total ? Object.keys(counts).map(k => `<span style="width:${counts[k] / total * 100}%;background:${COLORS[k]}" title="${STATUS_LABEL[k]}: ${counts[k]}"></span>`).join('') : '';
+    $('mix-legend').innerHTML = Object.keys(counts).map(k => `<div><i style="background:${COLORS[k]}"></i>${STATUS_LABEL[k]}<b>${counts[k]}</b></div>`).join('');
+
+    const bySrc = {};
+    activity.forEach(d => { bySrc[d.source] = (bySrc[d.source] || 0) + 1; });
+    const srcs = Object.entries(bySrc).sort((a, b) => b[1] - a[1]);
+    const max = srcs.length ? srcs[0][1] : 1;
+    $('by-source').innerHTML = srcs.length
+      ? '<div class="label" style="margin:0">By way in</div>' + srcs.map(([s, n]) => `<div class="bar-row"><span class="mono" style="font-size:12px">${esc(s)}</span><div class="track"><span style="width:${n / max * 100}%"></span></div><b>${n}</b></div>`).join('')
+      : '<p class="muted" style="font-size:12.5px">No source traffic recorded yet.</p>';
+    renderSparkline(activity);
+  }
+  $('act-search').addEventListener('input', renderActivity);
+  $('act-filter').addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b) return;
+    actFilter = b.dataset.f;
+    $('act-filter').querySelectorAll('button').forEach(x => x.classList.toggle('active', x === b));
+    renderActivity();
+  });
+  function renderKeys(keys) {
+    $('keys-count').textContent = `${keys.length} key${keys.length === 1 ? '' : 's'}`;
+    $('kpi-keys').textContent = keys.length;
+    const active = keys.filter(k => k.last_used).length;
+    $('kpi-keys-s').textContent = keys.length ? `${active} active recently` : 'No API keys yet';
+    $('keys-list').innerHTML = keys.length
+      ? `<table class="stack-tbl"><thead><tr><th>Key</th><th>Tenant</th><th>Roles</th><th>Connected via</th><th class="num-col">Decisions</th><th>Last used</th></tr></thead><tbody>` +
+        keys.map(k => `<tr><td data-l="Key"><b>${esc(k.label)}</b></td><td data-l="Tenant">${esc(k.tenant_id)}</td><td data-l="Roles">${k.roles.map(r => `<span class="pill plain ${r === 'admin' ? 'violet' : ''}">${esc(r)}</span>`).join(' ')}</td>
+          <td data-l="Via">${k.sources.length ? k.sources.map(s => `<span class="tag">${esc(s)}</span>`).join(' ') : '<span class="muted">not yet</span>'}</td><td data-l="Decisions" class="num-col">${esc(k.recent_decisions)}</td><td data-l="Last used" class="nowrap muted">${esc(ago(k.last_used))}</td></tr>`).join('') + '</tbody></table>'
+      : empty('No API keys configured', 'Run <code>python scripts/create_api_key.py --label my-agent --tenant tenant-acme</code> and add the printed entry to <code>AGENTOPS_API_KEYS</code>.');
+  }
+  async function refreshOps() {
+    try {
+      const [inbox, keys, act] = await Promise.all([
+        fetchJson('/api/v1/live/approvals'),
+        fetchJson('/api/v1/guard/console/keys'),
+        fetchJson('/api/v1/guard/console/activity?limit=200'),
+      ]);
+      renderInbox(inbox.approvals);
+      renderKeys(keys.keys);
+      activity = act.decisions;
+      renderActivity();
+      $('refreshed').textContent = `Updated ${new Date().toLocaleTimeString()}`;
+    } catch (err) { $('refreshed').textContent = 'Live updates paused'; }
+  }
+
+  /* ---------------- playground ---------------- */
+  const SC_COLOR = { 'normal-analysis': 'var(--green)', 'hitl-quorum': 'var(--amber)', 'saga-rollback': '#8b5cf6', 'secret-scrubber': 'var(--amber)' };
+  async function initScenarios() {
+    let data;
+    try { data = await fetchJson('/api/v1/live/scenarios'); }
+    catch (err) { showError(`Could not load scenarios. ${err.message}`); return; }
+    const box = $('presets');
+    data.scenarios.forEach(sc => {
+      const btn = document.createElement('button');
+      btn.innerHTML = `<i style="background:${SC_COLOR[sc.id] || 'var(--red)'}"></i><div><b>${esc(sc.title)}</b><span>${esc(sc.description)}</span></div>`;
+      btn.onclick = () => {
+        box.querySelectorAll('button').forEach(b => b.classList.toggle('active', b === btn));
+        const r = sc.request;
+        $('agent_id').value = r.agent_id; $('tenant_id').value = r.tenant_id; $('roles').value = r.roles.join(', ');
+        $('target_region').value = r.target_region; $('action').value = r.action; $('resource').value = r.resource;
+        $('estimated_tokens').value = r.estimated_tokens || 500; $('payload').value = r.payload;
+        ['requested_gpu', 'is_user_code', 'require_approval', 'simulate_cycle', 'simulate_saga_failure'].forEach(k => { $(k).checked = !!r[k]; });
+        runLive();
+      };
+      box.appendChild(btn);
+    });
+    if (location.hash === '#playground' && !lastRunResult && box.firstChild) box.firstChild.click();
+  }
+  document.querySelector('.tabbar').addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b) return;
+    ['trace', 'output', 'dag', 'audit'].forEach(t => $('tab-' + t).classList.toggle('hidden', t !== b.dataset.tab));
+    document.querySelectorAll('.tabbar button').forEach(x => x.classList.toggle('active', x === b));
+  });
+
+  async function runLive() {
+    const body = {
+      agent_id: $('agent_id').value.trim(), tenant_id: $('tenant_id').value.trim(),
+      roles: $('roles').value.split(',').map(s => s.trim()).filter(Boolean),
+      target_region: $('target_region').value, action: $('action').value.trim(), resource: $('resource').value.trim(),
+      estimated_tokens: parseInt($('estimated_tokens').value || '500', 10), payload: $('payload').value,
+      requested_gpu: $('requested_gpu').checked, is_user_code: $('is_user_code').checked, require_approval: $('require_approval').checked,
+      simulate_cycle: $('simulate_cycle').checked, simulate_saga_failure: $('simulate_saga_failure').checked,
+    };
+    const btn = $('run-btn');
+    if (btn.disabled) return;
+    btn.disabled = true; btn.textContent = 'Running…';
+    showError(null);
+    try { renderResult(await post('/api/v1/live/run', body)); }
+    catch (err) { showError(err.message); }
+    finally { btn.disabled = false; btn.textContent = 'Run request'; }
+  }
+
+  async function signQuorum(approverId) {
+    if (!currentApprovalId) return;
+    showError(null);
+    try {
+      const res = await fetchJson(`/api/v1/live/approvals/${encodeURIComponent(currentApprovalId)}/sign`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        // Signed in: the server signs as the logged-in operator, so no approver_id is sent.
+        body: JSON.stringify(consoleUser ? { signature: `sig-${consoleUser}-ok` } : { approver_id: approverId, signature: `sig-${approverId}-ok` }),
+      });
+      renderResult(res);
+      refreshOps();
+    } catch (err) { showError(err.message); }
+  }
+
+  const STEP_ICON = {
+    PASSED: '<path d="M5 12l5 5 9-10"/>', REDACTED: '<path d="M4 12h16"/>', BLOCKED: '<path d="M6 6l12 12M18 6L6 18"/>', FAILED: '<path d="M6 6l12 12M18 6L6 18"/>',
+    AWAITING_APPROVAL: '<circle cx="12" cy="12" r="7"/><path d="M12 8v4l3 2"/>', COMPENSATED: '<path d="M4 12a8 8 0 1 0 2.3-5.7L4 8.6"/><path d="M4 4v4.6h4.6"/>',
+  };
+  const shortName = n => String(n).replace(/\s*\(.*\)/, '').replace(/^(Governance|Sensitive Data|Human-in-the-Loop|Sandbox Hardware|Tenant Token|Multi-Model|Workflow|Saga|Immutable|Identity &)\s*/i, '').split(' ').slice(0, 2).join(' ') || n;
+
+  function renderResult(res) {
+    lastRunResult = res;
+    $('st-state').innerHTML = `<span class="pill ${cls(res.final_state)}">${esc(res.final_state)}</span>`;
+    $('st-run').textContent = res.run_id;
+    $('st-time').textContent = `${res.total_duration_ms} ms`;
+    $('st-audit').textContent = res.audit_events.length;
+
+    const appBox = $('approval-box');
+    if (res.final_state === 'AWAITING_APPROVAL' && res.approval_id) {
+      currentApprovalId = res.approval_id;
+      appBox.classList.remove('hidden');
+      const signedBy = res.approvals_collected || [];
+      $('approval-info').textContent = `${signedBy.length} of ${res.required_quorum} signed` + (signedBy.length ? ` (${signedBy.join(', ')})` : '') +
+        (consoleUser && signedBy.includes(consoleUser) ? '. You signed; a second operator must sign from their own account.' : '. It is also in the Approvals inbox.');
+      $('btn-sign-1').disabled = consoleUser ? signedBy.includes(consoleUser) : signedBy.includes('reviewer-alice');
+      $('btn-sign-2').disabled = signedBy.includes('reviewer-bob');
+    } else {
+      currentApprovalId = null;
+      appBox.classList.add('hidden');
+    }
+
+    $('route').innerHTML = res.steps.map(s => `<div class="node ${cls(s.status)} ${s.status === 'PASSED' || s.status === 'REDACTED' ? 'done' : ''}" title="${esc(s.name)}: ${esc(s.status)}">
+      <div class="ring"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">${STEP_ICON[s.status] || '<circle cx="12" cy="12" r="3"/>'}</svg></div><span>${esc(shortName(s.name))}</span></div>`).join('');
+
+    const sc = $('steps-container');
+    sc.innerHTML = '';
+    res.steps.forEach(s => {
+      const det = document.createElement('details');
+      det.className = 'step';
+      if (s.status !== 'PASSED') det.open = true;
+      det.innerHTML = `
+        <summary><span class="n">${esc(s.step_number)}</span>
+          <span class="t"><b>${esc(s.name)}</b><span>${esc(s.explanation)}</span></span>
+          <span class="ms">${esc(s.duration_ms)} ms</span><span class="pill ${cls(s.status)}">${esc(s.status)}</span></summary>
+        <div class="io"><div><div class="label">Input · ${esc(s.component)}</div><pre class="json">${esc(JSON.stringify(s.input_summary, null, 2))}</pre></div>
+          <div><div class="label">Output</div><pre class="json">${esc(JSON.stringify(s.output_summary, null, 2))}</pre></div></div>`;
+      sc.appendChild(det);
+    });
+
+    $('final-output-pre').textContent = JSON.stringify(res.final_output, null, 2);
+    const dc = $('dag-container');
+    dc.innerHTML = res.dag_stages.length
+      ? res.dag_stages.map((stage, idx) => `<div class="dag-stage"><h4>Stage ${idx + 1}</h4>` + stage.map(n =>
+          `<div class="dag-node"><b>${esc(n.node_id)}</b>${esc(n.action)}<br/><span class="pill ${cls(n.status)}" style="margin-top:6px">${esc(n.status)}</span></div>`).join('') + '</div>').join('')
+      : '<p class="muted">No workflow stages ran: the request stopped before scheduling.</p>';
+    $('audit-pre').textContent = JSON.stringify(res.audit_events, null, 2);
+  }
+
+  /* ---------------- runs ---------------- */
+  async function loadHistory() {
+    try {
+      const h = await fetchJson('/api/v1/live/runs');
+      runsCache = h.runs;
+      $('history-list').innerHTML = runsCache.length
+        ? `<table class="stack-tbl"><thead><tr><th>Run</th><th>Agent</th><th>Action</th><th>Final state</th><th>Result</th><th class="num-col">Duration</th><th>When</th></tr></thead><tbody>` +
+          runsCache.map((r, i) => {
+            const id = r.steps && r.steps[0] ? r.steps[0].input_summary || {} : {};
+            const fo = r.final_output || {};
+            return `<tr class="click" data-run="${i}"><td data-l="Run" class="mono" style="font-size:12.5px">${esc(r.run_id)}</td><td data-l="Agent"><b>${esc(id.agent_id || fo.agent_id || '—')}</b><span class="sub">${esc(id.tenant_id || '')}</span></td>
+              <td data-l="Action"><span class="tag">${esc(fo.action || (r.audit_events[0] || {}).tool_name || '—')}</span></td><td data-l="State"><span class="pill ${cls(r.final_state)}">${esc(r.final_state)}</span></td>
+              <td data-l="Result" class="muted">${esc(fo.status || '')}</td><td data-l="Duration" class="num-col">${esc(r.total_duration_ms)} ms</td><td data-l="When" class="nowrap muted">${esc(ago(r.timestamp_utc))}</td></tr>`;
+          }).join('') + '</tbody></table>'
+        : empty('No runs yet', 'Runs from the playground and from connected agents appear here.');
+    } catch (err) { showError(`Could not load run history. ${err.message}`); }
+  }
+  $('history-list').addEventListener('click', e => {
+    const tr = e.target.closest('[data-run]'); if (!tr) return;
+    renderResult(runsCache[+tr.dataset.run]);
+    show('playground');
+  });
+
+  function downloadReport(fmt) {
+    if (!lastRunResult) return;
+    let content, mime, ext;
+    if (fmt === 'json') {
+      content = JSON.stringify(lastRunResult, null, 2); mime = 'application/json'; ext = 'json';
+    } else {
+      const lines = [
+        `# AgentOps Live Run Report (${lastRunResult.run_id})`,
+        `- **Trace ID:** ${lastRunResult.trace_id}`,
+        `- **Final State:** ${lastRunResult.final_state}`,
+        `- **Total Duration:** ${lastRunResult.total_duration_ms} ms`,
+        '', '## Step-by-Step Execution',
+        ...lastRunResult.steps.map(s => `- **Step ${s.step_number} (${s.name}) [${s.status}]**: ${s.explanation}`),
+        '', '## Final Output', '```json', JSON.stringify(lastRunResult.final_output, null, 2), '```',
+      ];
+      content = lines.join('\n'); mime = 'text/markdown'; ext = 'md';
+    }
+    const url = URL.createObjectURL(new Blob([content], { type: mime }));
+    const a = document.createElement('a');
+    a.href = url; a.download = `agentops-${lastRunResult.run_id}.${ext}`; a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  /* ---------------- session + boot ---------------- */
+  async function loadConsoleUser() {
+    try {
+      const me = await fetchJson('/api/v1/console/me');
+      if (!me.auth_enabled || !me.username) return;
+      consoleUser = me.username;
+      $('user-name').textContent = me.username;
+      $('user-initial').textContent = me.username.slice(0, 1).toUpperCase();
+      $('user-box').classList.remove('hidden');
+      $('reviewer-box').classList.add('hidden');
+      $('btn-sign-1').textContent = `Sign as ${me.username}`;
+      $('btn-sign-2').classList.add('hidden');
+    } catch (err) { showError(err.message); }
+  }
+  async function signOut() {
+    await fetch('/api/v1/console/logout', { method: 'POST', credentials: 'same-origin' });
+    location.href = '/login';
+  }
+  async function health() {
+    try {
+      const h = await fetch('/health').then(r => r.json());
+      $('health-dot').className = 'dot ok'; $('health-text').textContent = `API online · ${h.service}`;
+    } catch { $('health-dot').className = 'dot bad'; $('health-text').textContent = 'API offline'; }
+  }
+
+  /* ---------------- settings & admin ---------------- */
+  async function loadSettings() {
+    $('settings-auth-note').classList.toggle('hidden', !!consoleUser);
+    try {
+      const pol = await fetchJson('/api/v1/guard/console/policy');
+      $('pol-source').textContent = `Source: ${pol.source || 'env'}${pol.tenant_id ? ' · ' + pol.tenant_id : ' (global defaults)'}`;
+      $('pol-deny').value = (pol.deny_prefixes || []).join(', ');
+      $('pol-appr').value = (pol.approval_required_prefixes || []).join(', ');
+      $('pol-reg').value = (pol.allowed_regions || []).join(', ');
+    } catch (err) { showError(err.message); }
+
+    try {
+      const u = await fetchJson('/api/v1/guard/console/usage');
+      if (u.note) {
+        $('usage-box').innerHTML = `<p class="muted">${esc(u.note)}</p><p style="margin-top:8px">Default monthly limit: <b>${esc(u.monthly_limit_default)}</b> decisions.</p>`;
+      } else {
+        const pct = u.limit ? Math.min(100, Math.round((u.used || 0) / u.limit * 100)) : 0;
+        $('usage-box').innerHTML = `<div style="display:flex;justify-content:space-between;margin-bottom:8px"><span>Plan: <b>${esc(u.plan_code || 'free')}</b></span><span><b>${esc(u.used || 0)}</b> / ${esc(u.limit || '∞')}</span></div>
+          <div style="height:10px;border-radius:999px;background:var(--sunken);overflow:hidden"><div style="width:${pct}%;height:100%;background:var(--grad-hero)"></div></div>`;
+      }
+    } catch { $('usage-box').innerHTML = '<p class="muted">Usage unavailable.</p>'; }
+
+    if (consoleUser) {
+      try {
+        const inv = await fetchJson('/api/v1/guard/console/invites');
+        const list = inv.invites || [];
+        $('inv-list').innerHTML = list.length
+          ? list.map(i => `<div class="req" style="padding:10px 0"><div class="req-top"><span><b>${esc(i.email || 'Open invite')}</b> <span class="pill plain">${esc(i.role)}</span></span><button class="btn danger sm" onclick="revokeInvite('${esc(i.invite_id)}')">Revoke</button></div></div>`).join('')
+          : '<p class="muted" style="font-size:12.5px">No open invites.</p>';
+      } catch { $('inv-list').innerHTML = '<p class="muted" style="font-size:12.5px">Admin role required to view invites.</p>'; }
+    } else {
+      $('inv-list').innerHTML = '<p class="muted" style="font-size:12.5px">Sign in as a tenant admin to manage invites.</p>';
+    }
+  }
+  async function createInvite() {
+    showError(null);
+    try {
+      const res = await post('/api/v1/guard/console/invites', { email: $('inv-email').value.trim() || null, role: $('inv-role').value });
+      const box = $('inv-token-box');
+      box.textContent = `Invite token (shown once): ${res.token}`;
+      box.classList.remove('hidden');
+      toast('Invite created.');
+      loadSettings();
+    } catch (err) { showError(err.message); }
+  }
+  async function revokeInvite(id) {
+    try { await post(`/api/v1/guard/console/invites/${encodeURIComponent(id)}/revoke`, {}); toast('Invite revoked.'); loadSettings(); }
+    catch (err) { showError(err.message); }
+  }
+  async function createApiKey() {
+    showError(null);
+    const label = $('key-label').value.trim();
+    if (!label) { showError('Enter a key label first.'); return; }
+    const roles = $('key-roles').value.split(',').map(s => s.trim()).filter(Boolean);
+    try {
+      const res = await post('/api/v1/guard/console/keys', { label, roles });
+      const box = $('key-secret-box');
+      box.textContent = `API Key (shown once): ${res.api_key}`;
+      box.classList.remove('hidden');
+      toast('API key created.');
+      refreshOps();
+    } catch (err) { showError(err.message); }
+  }
+  async function savePolicy() {
+    showError(null);
+    const split = id => $(id).value.split(',').map(s => s.trim()).filter(Boolean);
+    try {
+      await fetchJson('/api/v1/guard/console/policy', {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deny_prefixes: split('pol-deny'), approval_required_prefixes: split('pol-appr'), allowed_regions: split('pol-reg') }),
+      });
+      toast('Tenant policy saved.');
+      loadSettings();
+    } catch (err) { showError(err.message); }
+  }
+
+  Object.assign(window, { runLive, signQuorum, signOut, downloadReport, loadHistory, loadSettings, createInvite, revokeInvite, createApiKey, savePolicy });
+  show(location.hash.slice(1) || 'overview');
+  loadConsoleUser().then(refreshOps);
+  health();
+  initScenarios();
+  setInterval(() => { if (!document.hidden) refreshOps(); }, 4000);
+}
+</script>
+</body>
+</html>

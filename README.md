@@ -1,0 +1,347 @@
+# AgentOps Platform
+
+A multi-tenant runtime for AI agents built with FastAPI and PostgreSQL. Agents authenticate with
+Ed25519/ES256 JWTs. PostgreSQL Row-Level Security (RLS) isolates tenants. Tool calls go through a
+governed executor (contracts, permissions, approvals, audit). Tasks flow through a durable
+outbox to background workers.
+
+> Status: Phase 3.5 (client SDK and end-to-end demo) has evidence recorded. Governance documents
+> in `docs/` keep Phase 4 database-schema work **deferred**. Use only the existing Alembic migrations.
+
+## Layout
+
+| Path | What it holds |
+|---|---|
+| `app/main.py` | FastAPI app, RFC 7807 error handlers, auth probe endpoints |
+| `app/router/tasks.py` | Task gateway: dispatch, status, SSE stream, signed approvals |
+| `app/live_ops.py`, `app/static/` | Operator console: `index.html` (overview, approvals, agents, playground, runs), `evals.html`, `login.html`, `architecture.html`; shared styles in `console.css` (served at `/assets/console.css`) |
+| `app/security/` | JWT verification, persistent key manager, identity resolver, authorization, settings |
+| `app/tools/` | Tool contracts, registry, governed executor, audit |
+| `app/orchestration/` | Workers: outbox `TaskWorker`, `FencingTaskWorker`, `ListeningWorker`, sandboxed worker |
+| `app/db/` | Engines/sessions (tenant RLS context), repositories, fencing claim SQL, canonical (Phase 4 target) models |
+| `app/guard/` | Guard API for agents: API keys, allow/deny/pending decisions, results |
+| `app/decision_models/` | Structured decision models (Choice / Noul / Score + calibrated confidence); `POST /api/v1/decision-models/decide` |
+| `agentops_client/` | Python client SDK: JWT and approval grants, `Guard` (`@guard.protect`), framework plug-ins, MCP gateways (stdio and remote) and MCP tool security. See [agentops_client/README.md](agentops_client/README.md) |
+| `sdk-ts/` | TypeScript/JavaScript SDK (`Guard`, `governTools` for the Vercel AI SDK, Mastra, LangChain.js and the OpenAI Agents SDK). See [sdk-ts/README.md](sdk-ts/README.md) |
+| `examples/` | Quickstart, LangChain, OpenAI Agents SDK, CrewAI, Claude Agent SDK, Claude Code settings, and MCP client configs (local and remote) |
+| `Dockerfile`, `compose.yaml` | Server image; `docker compose --profile app up` runs it with Postgres |
+| `migrations/` | Alembic migrations (head: `e2e5004`) |
+| `scripts/` | DB role bootstrap, worker runner, offline E2E demo |
+| `tests/` | Unit, security, E2E and DB test suites (see below) |
+| `docs/` | Architecture, audit and evidence records (historical; read-only) |
+
+## Setup
+
+Requires Python 3.13 and Docker.
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+
+copy .env.example .env        # then set AGENTOPS_DB_PASSWORD at least
+docker compose up -d          # PostgreSQL on 127.0.0.1:5433
+python scripts/bootstrap_db_roles.py   # creates owner/migrator/runtime roles, writes their passwords into .env
+alembic upgrade head
+```
+
+Run `docker compose up -d` from this folder (where `compose.yaml` is); elsewhere it fails with
+"no configuration file provided". If the database containers already exist from an earlier setup,
+start them instead, then run the tests or the app:
+
+```powershell
+docker start agentops-postgres agentops-pgvector
+```
+
+All configuration variables are listed and explained in `.env.example`. Never commit `.env`.
+
+## Run
+
+```powershell
+uvicorn app.main:app --port 8000
+```
+
+- `http://127.0.0.1:8000/` is the **live ops dashboard**. It runs preset scenarios through the
+  policy, scrubber, quota, sandbox, model-routing, DAG and saga components and shows every step.
+  It requires an operator sign-in (see "Console sign-in" below). `AGENTOPS_ENABLE_LIVE_DASHBOARD=false`
+  turns the consoles off entirely (pages and `/api/v1/live/*`, `/api/v1/evals/*` become 404s).
+- `http://127.0.0.1:8000/docs` is the OpenAPI UI. `/health` is unauthenticated. `/api/v1/auth/*` and
+  `/api/v1/tasks/*` require a Bearer JWT from an agent registered in the database.
+
+### Console sign-in
+
+The consoles (`/`, `/evals`, `/architecture`) are for people, so they use a username and password
+instead of agent JWTs. Accounts live in the environment; no database table is needed.
+
+```powershell
+python scripts/create_dashboard_user.py alice          # asks for a password (12+ characters)
+python scripts/create_dashboard_user.py --session-secret
+# Or create a tenant-scoped DB operator (needs e2e5008+):
+python scripts/create_tenant_user.py --tenant tenant-acme --username alice --role admin
+# Invites (e2e5013+): admin creates a token; recipient accepts into the tenant
+python scripts/create_invite.py --tenant tenant-acme --role reviewer
+python scripts/accept_invite.py --token <token> --username bob
+```
+
+Put env-user values in `.env`, comma-separating several users, then restart the server:
+
+```
+AGENTOPS_DASHBOARD_USERS=alice:scrypt$16384$8$1$...,bob:scrypt$16384$8$1$...
+AGENTOPS_DASHBOARD_SESSION_SECRET=<48+ random characters>
+# Optional: scope env users to one tenant in the console
+# AGENTOPS_DASHBOARD_USER_TENANTS=alice:tenant-acme
+```
+
+DB operators from `create_tenant_user.py` do not need `AGENTOPS_DASHBOARD_USERS`; their session always carries `tenant_id` + role so activity, keys and the approval inbox stay on that tenant.
+
+- Sign-in sets an HttpOnly, SameSite=Strict session cookie (default 8 hours,
+  `AGENTOPS_DASHBOARD_SESSION_HOURS`). Set `AGENTOPS_DASHBOARD_COOKIE_SECURE=true` behind HTTPS.
+- Changing a user's password, or removing the user, ends their sessions.
+- Five failed sign-ins for a username from one address lock it for 15 minutes.
+- Cross-site POSTs to the console APIs are refused (403).
+- Quorum approvals are signed as the signed-in operator, so a 2-of-2 approval needs two different
+  people. Eval reviews record who reviewed.
+- `AGENTOPS_DASHBOARD_AUTH=off` removes the sign-in for a local demo only. Without a session secret,
+  a random one is used and every restart signs everyone out.
+
+### Eval loop (`/evals`) and overview (`/architecture`)
+
+`/evals` tests the governance pipeline against a fixed set of cases, so a guardrail change can
+be judged before it ships. The four roles map to code as follows:
+
+| Role | What it does | Code |
+|---|---|---|
+| Orchestrator | Defines the dataset. Each example is a request plus a pass/fail spec. An example with no checkable expectation is rejected. | `app/evals/dataset.py` |
+| Workers | Run every example through the real pipeline, each with a fresh quota, approval and pending-run state, and keep the full trace. | `app/evals/runner.py`, `run_pipeline` in `app/live_ops.py` |
+| Judges | Code judge (state and status), state judge (no leaks, expected blocked step, audit trail present), optional LLM rubric judge. Pass/fail only. | `app/evals/judges.py` |
+| Advisor | A human marks runs pass/fail, flags them, sees how often they agree with the judges, and turns dashboard runs into new examples. | `/api/v1/evals/experiments/{id}/reviews/*`, `/dataset/from-run` |
+
+A config (`baseline`, `broad-data-block`, `strict`, or your own JSON) sets denied action prefixes,
+action prefixes that need approval, and quota size. Each experiment is compared with the previous
+one per example (`fixed` / `broke` / `same`), not only by its total score. With the 10 seed examples:
+baseline 8/10, broad-data-block 9/10 (fixes 2, breaks `normal-analysis`), strict 10/10.
+
+Data is kept in memory and in `data/evals/store.json` (git-ignored). When
+`AGENTOPS_GUARD_DURABLE` is on/auto and Postgres has migration `e2e5016`, the same
+snapshot write-throughs to `eval_examples` / `eval_configs` / `eval_experiments`
+(scope `__evals__`). Both pages and `/api/v1/evals/*` follow
+`AGENTOPS_ENABLE_LIVE_DASHBOARD` and the console sign-in. `/architecture` is an
+illustrated overview of the request route and the eval loop.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `AGENTOPS_EVAL_LLM_JUDGE` | off | `true` turns on the LLM rubric judge for examples that have a `rubric`. |
+| `SARVAM_API_KEY` | empty | Also required by the LLM judge. Without both, that judge reports `skipped`. |
+| `AGENTOPS_EVAL_STORE_PATH` | `data/evals/store.json` | Where datasets, configs and experiments are saved (always). |
+| `AGENTOPS_GUARD_DURABLE` | `auto` | Also enables Postgres eval durability when the DB is available. |
+
+### Connecting agents (SDK, plug-ins, MCP gateway)
+
+Companies connect their agents to AgentOps in one of seven ways. All of them call the same guard
+API, use the same API key, and show up in the same dashboard.
+
+| Way in | For | How |
+|---|---|---|
+| Python SDK | Code the agent calls | `@guard.protect(action="k8s:restart", risk="high")` |
+| Framework plug-ins | LangChain, CrewAI, OpenAI Agents SDK | `guard_tools(tools, guard, risk={"refund": "high"})` |
+| MCP gateway | Any MCP client (Claude Desktop, Claude Code, Cursor...) | Put `agentops-mcp-gateway ... -- <server command>` in the client's config. No code changes. |
+| Remote MCP gateway | Teams sharing a remote MCP server | `agentops-mcp-remote --upstream <server url> --issuer ... --jwks-url ...`: one endpoint with company sign-in (OAuth) or team tokens; each call is checked as the signed-in user. |
+| Claude Code hook | Claude Code and the Claude Agent SDK | `agentops-claude-hook --print-settings` gives a `.claude/settings.json` block; `agent_sdk_hooks(guard)` for SDK agents. Shell commands, edits, web fetches and MCP calls are each checked. |
+| TypeScript SDK | Node, Bun, Deno, edge; Vercel AI SDK, Mastra, LangChain.js, OpenAI Agents SDK | `governTools(tools, guard)` in `sdk-ts/`; no runtime dependencies |
+| HTTP API | Other languages | `POST /api/v1/guard/check`, then poll and report. See the SDK README. |
+
+To set it up:
+
+1. Create a key for each agent:
+   `python scripts/create_api_key.py --label support-bot --tenant tenant-acme`.
+   Put the printed entry in `AGENTOPS_API_KEYS` on the server. Give the key itself to the agent as
+   `AGENTOPS_API_KEY`.
+2. Install the client where the agent runs: `pip install .` (only `agentops_client` is packaged).
+   Try `python examples/guard_quickstart.py`.
+3. Risky actions show up in the dashboard's **Approval inbox**. Two different reviewers must approve
+   (the requesting agent can't approve itself), and one rejection ends the request. The
+   **Agent activity** table lists every decision and the outcome the agent reported.
+
+What the server enforces regardless of the client:
+
+- The tenant and roles come from the key.
+- `AGENTOPS_GUARD_DENY` lists action prefixes that are always denied.
+- `AGENTOPS_GUARD_REQUIRE_APPROVAL` (default `critical:`) lists prefixes that always need approval.
+- `AGENTOPS_GUARD_ALLOWED_REGIONS` sets where actions may run.
+- Payloads and results are scrubbed of secrets before they are stored.
+
+The SDK and the gateways fail closed when the server can't be reached.
+
+Both MCP gateways also defend against malicious MCP servers. They hide tools whose descriptions
+carry hidden instructions (tool poisoning) and quarantine tools whose definition changed after
+approval (rug pulls; review with `agentops-mcp-pins`). They also flag tool results that try to
+instruct the agent. Each block is recorded through `POST /api/v1/guard/blocked` and shows up in the
+dashboard. Details are in [agentops_client/README.md](agentops_client/README.md).
+
+### Monitoring: OpenTelemetry (Datadog, Grafana, Honeycomb)
+
+AgentOps can send every guard decision to the monitoring tool a company already uses, through
+OpenTelemetry. It is off by default. Set `AGENTOPS_OTEL_ENABLED=true` and the standard settings:
+
+```bash
+AGENTOPS_OTEL_ENABLED=true
+OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318   # an OpenTelemetry Collector, Datadog Agent, Grafana Alloy...
+OTEL_EXPORTER_OTLP_HEADERS=x-honeycomb-team=...     # when sending straight to a SaaS backend
+```
+
+Each decision becomes one trace:
+
+| Span | What it shows |
+|---|---|
+| `agentops.guard.check` | The decision (allow, deny or pending), action, agent, tenant, source and reason |
+| `agentops.step <name>` | One child per pipeline step (identity, scrubber, policy, approval, quota...), with its time and status |
+| `agentops.guard.approval` | How long reviewers took, and who approved or rejected |
+| `agentops.action.result` | What happened when the agent ran the action; a failure is marked as an error |
+| `agentops.guard.blocked` | Something the MCP gateway refused on its own (poisoned or changed tool) |
+
+Metrics: `agentops.guard.decisions` (counter by decision, source, action category and tenant),
+`agentops.guard.check.duration` (ms), `agentops.guard.approval.wait` (s) and `agentops.action.results`.
+Use them for alerts like "more than 10 blocked actions in an hour".
+
+If the agent itself uses OpenTelemetry, the Python SDK passes its trace along (W3C `traceparent`),
+so the AgentOps check appears inside the agent's own trace. Payloads, tool outputs and baggage are
+never exported.
+
+To try it locally: `docker compose --profile otel up -d jaeger`, set `OTEL_METRICS_EXPORTER=none`
+(Jaeger stores traces only), restart the server and open http://127.0.0.1:16686.
+
+### Self-hosting with Docker
+
+`docker compose --profile app up -d --build` builds the server image (non-root, with a health
+check) and runs it next to Postgres. The dashboard is at http://127.0.0.1:8010. It reads its
+settings from `.env`. Plain `docker compose up -d` still starts Postgres only.
+
+### Background worker
+
+Tasks accepted by `POST /api/v1/tasks/dispatch` are processed only while a worker is running.
+Workers are tenant-scoped (RLS), so run one per tenant:
+
+```powershell
+python scripts/run_worker.py --tenant-id tenant-acme --agent-id worker-agent
+python scripts/run_worker.py --tenant-id tenant-acme --agent-id worker-agent --once   # drain and exit
+```
+
+The worker claims `public.tasks` rows with monotonic fencing tokens. It also claims
+`public.approval_outbox` rows through `claim_approval_for_dispatch` and runs their tools through the
+governed executor, using the built-in tools from `app/orchestration/sandbox_runner.py`. It wakes
+on `LISTEN agent_dispatch` and also polls. Outbox rows written by `/tasks/dispatch` carry no
+`tool_name`, so they complete as a generic agent step without running a tool. Rows that name a
+registered tool (for example `kubernetes.get_pod_status`) execute that tool.
+
+#### Live task events across processes
+
+`GET /api/v1/tasks/{id}/stream` (SSE) shows events from every API server and every worker process,
+not only the server the client is connected to. Each process sends its events with Postgres
+`NOTIFY agentops_events` and listens for the others (`app/observability/event_relay.py`). Workers
+started with `scripts/run_worker.py` send only.
+
+- `AGENTOPS_EVENT_RELAY=auto` (default) turns the relay on whenever the runtime database password is
+  set. Use `postgres` to force it on, or `off` for a single process.
+- `GET /health/events` reports `off`, `connecting` or `connected`, with sent, received and dropped counts.
+- Delivery is live only: a process that was down misses events (NOTIFY is not stored). Durable
+  history stays in `public.audit_events`. Event data over the 8000-byte NOTIFY limit arrives as
+  `{"truncated": true, "keys": [...]}`.
+- Each event has an id, so a client never sees the same event twice, from replay and live delivery
+  or from two relays.
+
+#### Crash safety (approve, claim, run, complete)
+
+A tool's side effect cannot sit inside a database transaction, so the steps are made safe
+individually (`app/orchestration/dispatch.py`), using existing tables only:
+
+- **Approve:** `POST /tasks/{id}/approve` saves the durable grant and releases the task in one
+  transaction, so a worker never claims a task whose grant is missing.
+- **Claim:** `claim_approval_for_dispatch` bumps `assignment_generation` and sets a lease.
+- **Begin:** a fenced transaction re-checks the claim (`claimed_by` + generation), marks the task
+  `RUNNING` and writes an `executing` checkpoint. A worker whose lease was taken over stops here.
+- **Complete:** one fenced transaction marks the outbox `dispatched_complete` and the task `COMPLETED`, and
+  writes the checkpoint and audit event and consumes the grant. A worker that lost its lease during
+  the run writes nothing.
+- **Crash recovery:** when a re-claimed item shows an unfinished `executing` checkpoint from an earlier
+  claim, an idempotent tool (`ToolContract.idempotent=True`) runs again. Any other tool is **parked for
+  reconciliation** instead of running twice. The same happens when a non-idempotent tool fails after
+  it started.
+- **Failures** that happen before a tool starts are retried, up to `AGENTOPS_MAX_DISPATCH_ATTEMPTS`
+  (default 3), then dead-lettered. One failed item no longer stops `drain()` or the worker daemon.
+
+Parked items wait for a person, who checks the downstream system and records what happened:
+
+```powershell
+python scripts/resolve_parked_tasks.py --tenant-id tenant-acme list
+python scripts/resolve_parked_tasks.py --tenant-id tenant-acme resolve <outbox_id> done|retry|failed --by alice --note "..."
+```
+
+## Tests
+
+| Suite | Needs | Command |
+|---|---|---|
+| Unit + tool tests | nothing | `python -m pytest tests/unit tests/test_tool_*.py tests/test_audit_model.py tests/test_database_config.py` |
+| Offline 23-step E2E demo | nothing | `python scripts/run_e2e_demo.py` (writes `e2e_report.xml`) |
+| Security (`tests/security`) | PostgreSQL from `compose.yaml`, migrated | `python -m pytest tests/security` |
+| Live E2E (`tests/e2e/test_e2e_live_*`) | migrated PostgreSQL; they skip if it can't be reached | `python -m pytest tests/e2e` |
+| pgvector RAG E2E | a separate `pgvector/pgvector:pg16` container on port 5436 (`AGENTOPS_PGVECTOR_URL`) | skipped otherwise |
+| DB contract harness (`tests/db`, `tests/run_test_harness.py`) | the isolated harness in `tests/docker-compose.test.yml` (`tests/.env.test.example`) | governed separately; see `docs/` |
+
+Without a database, the DB-backed security tests fail with connection errors. That comes from the
+environment, not from a code defect.
+
+## Known limitations
+
+- Guard decisions, approvals, quotas, console users, API keys, per-tenant policy, live run
+  history, **usage counters**, and the **eval store** can live in Postgres
+  (`e2e5005`–`e2e5016`) when credentials/`AGENTOPS_GUARD_DURABLE` allow it. Soft monthly limits:
+  `AGENTOPS_DEFAULT_MONTHLY_DECISIONS` / `tenants.monthly_decision_limit`; console:
+  `GET /api/v1/guard/console/usage`. Env keys/policy remain as fallback. Liveness `/health`;
+  readiness `/health/ready`. HTTP rate limit: `AGENTOPS_HTTP_RATE_LIMIT`. Tenant
+  export/soft-delete/wipe: `/api/v1/guard/console/export`, `.../tenant/delete`,
+  `.../tenant/wipe`.   Tenant invites (`e2e5013`), password reset (`e2e5014`,
+  `/api/v1/console/password-reset/*`), public status `/status` + `/api/v1/status`.
+  Public sign-up (`AGENTOPS_PUBLIC_SIGNUP=on`). Billing MVP: console
+  `/api/v1/guard/console/billing` (+ checkout stub or Stripe). SMTP email +
+  `AGENTOPS_ALERT_WEBHOOK_URL` rules (`status`/`usage`/`deny_burst`/`billing`);
+  legal placeholders `/terms` `/privacy` `/dpa`; backup drill
+  `scripts/backup_drill.py`. See `plans/HOSTED_VERSION_PLAN.md`.
+- **Decision models** (`POST /api/v1/decision-models/decide`): shared state + atomic Choice /
+  Noul / Score questions → typed answers with probabilities and confidence (article-style).
+  Default provider is local; set `AGENTOPS_DECISION_PROVIDER=llm` for a chat-model wrapper.
+  Optional `AGENTOPS_DECISION_MODEL_GUARD=on` attaches the same judgments to `/guard/check`.
+  Runs persist to `decision_model_runs` (`e2e5012`) when durable mode is on. SDK:
+  `from agentops_client import DecisionModels`. Not a trained Jev/Kev weight — interface +
+  calibration math; set `AGENTOPS_DECISION_PROVIDER=llm` for a chat wrapper.
+- The guard is cooperative. It controls agents whose tools go through the SDK, a plug-in or the
+  gateway, not code that calls systems directly. Pair it with credentials that only the governed
+  path holds.
+- The framework plug-ins were checked by hand against langchain-core 1.9, openai-agents 0.27 and
+  crewai 1.15. The automated tests use stand-ins with the same shapes, because those libraries are
+  not project dependencies, so recheck when a framework releases a major version. The remote MCP
+  gateway was checked end to end against the official MCP Python SDK 2.3 (its server and client).
+  The Claude Code hook was checked with Claude Code 2.1.340 and claude-agent-sdk 0.2.191. The
+  TypeScript plug-ins were checked against ai 7.1, @langchain/core 1.5, @openai/agents 0.23 and
+  @mastra/core 1.89. The TypeScript SDK is not on npm yet: build it with `npm pack` in `sdk-ts/`.
+- The remote MCP gateway keeps session ownership in memory: after a restart, clients get "session
+  not found" and start a new session. It proxies MCP servers reached over HTTP; to share a stdio
+  server with a team, run that server with an HTTP transport first.
+- MCP tool and output scanning uses patterns. It catches common poisoning and injection phrasing,
+  not every attack, and can flag harmless text (use `--tool-scan warn` while tuning).
+
+From `docs/PHASE_3_5_IMPLEMENTATION_EVIDENCE_RECORD.md` §4:
+
+- SSE events cross processes through Postgres NOTIFY. Delivery is best-effort and live-only, and a
+  reconnecting client only gets the replay its own server has buffered.
+- The Redis/Celery queue adapter (`app/orchestration/queue_adapter.py`) is unverified. The working
+  queue is PostgreSQL LISTEN/NOTIFY plus the durable outbox.
+- There is no OS-level sandbox (gVisor/Firecracker/nsjail/seccomp). The sandboxed worker gives a real child-process
+  boundary with minimal environment and a timeout only.
+- Approve, claim, execute and complete cannot be one transaction (the tool's side effect is outside the
+  database). They are fenced and crash-safe instead (see "Crash safety" above). A non-idempotent tool
+  interrupted mid-run needs a person to resolve it.
+- The frozen SQL contract Rev 1.10 is not fully applied. Additive migrations `e2e5001`/`e2e5002`/`e2e5004`
+  provide the tables the runtime uses. `app/db/canonical_models.py` describes the Phase 4 target schema,
+  not the deployed one (see its module docstring).
+- `compose.yaml` runs `postgres:17-alpine`. Evidence runs used `pgvector/pgvector:pg16`. Changing the image
+  of an existing volume across major versions makes the data directory unusable, so start fresh if you switch.

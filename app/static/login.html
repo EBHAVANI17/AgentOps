@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AgentOps sign in</title>
+  <meta name="claude:search" content="Sign-in page for the AgentOps console. A username and password form beside a panel showing a governed agent request moving through policy and approval checkpoints. Also called a login screen." />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232563eb'/%3E%3Cpath d='M9 22l7-13 7 13M12 17h8' stroke='white' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap" />
+  <link rel="stylesheet" href="/assets/console.css" />
+  <style>
+    html, body { height: 100%; }
+    .split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); min-height: 100%; }
+    .pane { display: grid; place-items: center; padding: 40px 24px; background: var(--surface); }
+    form { width: 100%; max-width: 380px; }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 650; font-size: 17px; letter-spacing: -.02em; margin-bottom: 36px; }
+    form h1 { font-size: 28px; margin-bottom: 6px; }
+    form > p { color: var(--muted); margin-bottom: 18px; }
+    input { padding: 11px 12px; font-size: 16px; }
+    .foot { margin-top: 22px; font-size: 13px; color: var(--muted); }
+    .art { position: relative; overflow: hidden; display: grid; align-content: center; gap: 22px; padding: 48px clamp(24px, 5vw, 72px); color: #fff;
+           background: var(--grad-hero); }
+    .art-poly { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; opacity: .22; }
+    .art > * { position: relative; z-index: 1; }
+    .art h2 { color: #fff; font-size: clamp(24px, 2.6vw, 32px); line-height: 1.15; max-width: 20ch; }
+    .art > p { color: #dbe7ff; max-width: 46ch; font-size: 15px; }
+    .flow { background: rgba(255,255,255,.96); color: var(--ink); border-radius: 14px; box-shadow: 0 24px 60px -20px rgba(0,0,0,.45); max-width: 470px; overflow: hidden; }
+    .flow-h { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 12px 16px; border-bottom: 1px solid var(--line); font-size: 13px; }
+    .flow-h b { font-family: var(--mono); font-size: 12.5px; font-weight: 500; }
+    .flow ol { list-style: none; margin: 0; padding: 8px 16px 14px; }
+    .flow li { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 7px 0; font-size: 13.5px; color: var(--ink-2); }
+    .flow li i { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; background: var(--green-soft); color: var(--green-ink); font-style: normal; font-size: 12px; font-weight: 700; }
+    .flow li.wait i { background: var(--amber-soft); color: var(--amber-ink); }
+    @media (max-width: 860px) { .split { grid-template-columns: minmax(0, 1fr); } .art { order: -1; padding: 28px 20px; } .flow, .art > p { display: none; } }
+  </style>
+</head>
+<body>
+  <div class="split">
+    <div class="pane">
+      <form id="login-form" novalidate>
+        <div class="brand"><svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#2563eb"/><path d="M9 22l7-13 7 13M12 17h8" stroke="#fff" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>AgentOps</div>
+        <h1>AgentOps console</h1>
+        <p>Sign in to review approvals, watch agent activity and run evals.</p>
+        <label for="username">Username</label>
+        <input id="username" name="username" autocomplete="username" required maxlength="64" />
+        <label for="password">Password</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" required maxlength="256" />
+        <button type="submit" class="btn primary block" id="submit" style="margin-top:22px">Sign in</button>
+        <button type="button" class="btn block" id="demo-fill" style="margin-top:10px">Use demo login</button>
+        <div id="error" class="banner err hidden" role="alert" style="margin:14px 0 0"></div>
+        <p class="foot">Local demo: <code>demo</code> / <code>demo-pass-123</code>. Or <a href="/signup">sign up</a> · <a href="/landing">Product landing</a></p>
+      </form>
+    </div>
+    <div class="art" aria-hidden="true">
+      <svg class="art-poly" viewBox="0 0 800 900" preserveAspectRatio="none"><polygon points="0,900 320,520 680,900" fill="#fff" fill-opacity=".28"/><polygon points="320,520 800,320 800,900" fill="#fff" fill-opacity=".18"/><polygon points="0,240 420,90 320,520" fill="#fff" fill-opacity=".12"/></svg>
+      <h2>Every agent action, checked before it happens.</h2>
+      <p>Policy, secret scrubbing, region rules and two-person approval for anything risky, with a tamper-evident record of what was decided and why.</p>
+      <div class="flow">
+        <div class="flow-h"><span><b>billing-bot</b> → refund_order</span><span class="pill pending">Pending</span></div>
+        <ol>
+          <li><i>✓</i>Identity bound to tenant-acme<span class="pill PASSED">Passed</span></li>
+          <li><i>✓</i>Card number removed from payload<span class="pill REDACTED">Redacted</span></li>
+          <li><i>✓</i>Policy and region checks<span class="pill PASSED">Passed</span></li>
+          <li class="wait"><i>1</i>Waiting for a second reviewer<span class="pill pending">1 of 2</span></li>
+        </ol>
+      </div>
+    </div>
+  </div>
+  <script>
+    {
+      const pages = ['/', '/evals', '/architecture'];
+      const next = new URLSearchParams(location.search).get('next');
+      const target = pages.includes(next) ? next : '/';
+      const form = document.getElementById('login-form');
+      const errorBox = document.getElementById('error');
+      const button = document.getElementById('submit');
+      const showError = msg => { errorBox.textContent = msg; errorBox.classList.toggle('hidden', !msg); };
+      document.getElementById('username').focus();
+      document.getElementById('demo-fill').addEventListener('click', () => {
+        document.getElementById('username').value = 'demo';
+        document.getElementById('password').value = 'demo-pass-123';
+        showError('');
+        form.requestSubmit();
+      });
+      form.addEventListener('submit', async event => {
+        event.preventDefault();
+        showError('');
+        const username = document.getElementById('username').value.trim();
+        const password = document.getElementById('password').value;
+        if (!username || !password) { showError('Enter your username and password.'); return; }
+        button.disabled = true; button.textContent = 'Signing in…';
+        try {
+          const r = await fetch('/api/v1/console/login', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin',
+            body: JSON.stringify({ username, password }),
+          });
+          if (r.ok) { location.replace(target); return; }
+          let detail = `Sign-in failed (HTTP ${r.status}).`;
+          try { const body = await r.json(); if (body && body.detail) detail = String(body.detail); } catch {}
+          showError(detail);
+          document.getElementById('password').value = '';
+        } catch {
+          showError('Could not reach the server.');
+        } finally {
+          button.disabled = false; button.textContent = 'Sign in';
+        }
+      });
+    }
+  </script>
+</body>
+</html>

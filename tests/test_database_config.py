@@ -23,6 +23,7 @@ def test_database_url_uses_configured_environment(monkeypatch):
 
 def test_database_password_is_required(monkeypatch):
     monkeypatch.delenv("AGENTOPS_DB_PASSWORD", raising=False)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
 
     with pytest.raises(
         RuntimeError,

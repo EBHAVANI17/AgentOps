@@ -3,33 +3,32 @@ import os
 from urllib.parse import quote_plus
 
 from dotenv import load_dotenv
-from sqlalchemy import URL, create_engine
+from sqlalchemy import URL, create_engine, make_url
 from sqlalchemy.engine import Engine
 
 
 load_dotenv()
 
 
-def _normalize_db_url(raw: str) -> str:
+def _normalize_db_url(raw: str) -> URL:
     if raw.startswith("postgres://"):
-        return "postgresql+psycopg://" + raw[len("postgres://"):]
-    if raw.startswith("postgresql://"):
-        return "postgresql+psycopg://" + raw[len("postgresql://"):]
-    return raw
+        raw = "postgresql+psycopg://" + raw[len("postgres://"):]
+    elif raw.startswith("postgresql://"):
+        raw = "postgresql+psycopg://" + raw[len("postgresql://"):]
+    return make_url(raw)
 
 
-def build_database_url() -> URL | str:
+def build_database_url() -> URL:
     """
     Construct the PostgreSQL connection URL from environment variables.
 
     Supports DATABASE_URL (e.g., Neon/Supabase) or discrete AGENTOPS_DB_* vars.
     Credentials are never hardcoded into application source.
     """
-    direct = os.getenv("DATABASE_URL", "").strip()
-    if direct:
-        return _normalize_db_url(direct)
-
     password = os.getenv("AGENTOPS_DB_PASSWORD")
+    direct = os.getenv("DATABASE_URL", "").strip()
+    if direct and not (password and os.getenv("AGENTOPS_DB_HOST", "").strip()):
+        return _normalize_db_url(direct)
 
     if not password:
         raise RuntimeError(
@@ -96,6 +95,10 @@ def build_migration_database_url() -> URL | str:
     )
 
 def build_runtime_database_url() -> URL | str:
+    direct = os.getenv("DATABASE_URL", "").strip()
+    if direct and not os.getenv("AGENTOPS_DB_HOST", "").strip():
+        return _normalize_db_url(direct)
+
     username = os.getenv("AGENTOPS_DB_RUNTIME_USER", "agentops_runtime")
     password = os.getenv("AGENTOPS_DB_RUNTIME_PASSWORD")
 
@@ -109,7 +112,6 @@ def build_runtime_database_url() -> URL | str:
             database=os.getenv("AGENTOPS_DB_NAME", "agentops"),
         )
 
-    direct = os.getenv("DATABASE_URL", "").strip()
     if direct:
         return _normalize_db_url(direct)
 

@@ -3,38 +3,81 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AgentOps sign up</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232563eb'/%3E%3Cpath d='M9 22l7-13 7 13M12 17h8' stroke='white' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+  <title>AgentOps register</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231d7ff3'/%3E%3Cpath d='M9 22l7-13 7 13M12 17h8' stroke='white' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap" />
   <link rel="stylesheet" href="/assets/console.css" />
   <style>
-    html, body { height: 100%; }
-    .pane { display: grid; place-items: center; min-height: 100%; padding: 40px 24px; background: var(--surface); }
-    form { width: 100%; max-width: 400px; }
-    .brand { display: flex; align-items: center; gap: 10px; font-weight: 650; font-size: 17px; letter-spacing: -.02em; margin-bottom: 36px; }
-    form h1 { font-size: 28px; margin-bottom: 6px; }
-    form > p { color: var(--muted); margin-bottom: 18px; }
-    input { padding: 11px 12px; font-size: 16px; }
-    .foot { margin-top: 22px; font-size: 13px; color: var(--muted); }
+    html, body { min-height: 100%; }
+    .split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); min-height: 100vh; }
+    .pane { display: grid; place-items: center; padding: 32px 24px; background: var(--app); }
+    .auth-card { width: 100%; max-width: 430px; background: var(--surface); border: 1px solid var(--line); border-radius: 22px; padding: 32px; box-shadow: var(--shadow-lg); }
+    .auth-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 22px; }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 17px; letter-spacing: -.02em; color: var(--ink); }
+    .back-link { font-size: 13px; font-weight: 600; color: var(--muted); }
+    .back-link:hover { color: var(--blue); }
+    .auth-switch { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; background: var(--sunken); padding: 4px; border-radius: 12px; border: 1px solid var(--line); margin-bottom: 20px; }
+    .auth-switch a { text-align: center; padding: 8px 12px; border-radius: 9px; font-size: 13.5px; font-weight: 600; color: var(--muted); }
+    .auth-switch a.active { background: var(--surface); color: var(--blue-ink); box-shadow: var(--shadow); }
+    form h1 { font-size: 24px; margin-bottom: 6px; }
+    form > p { color: var(--muted); margin-bottom: 16px; font-size: 13.5px; }
+    input { padding: 11px 12px; font-size: 15px; }
+    .foot { margin-top: 18px; font-size: 12.5px; color: var(--muted); text-align: center; }
+    .art { position: relative; overflow: hidden; display: grid; align-content: center; gap: 22px; padding: 48px clamp(24px, 5vw, 72px); color: #fff; background: var(--grad-hero); }
+    .art-poly { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; opacity: .22; }
+    .art > * { position: relative; z-index: 1; }
+    .art h2 { color: #fff; font-size: clamp(24px, 2.6vw, 32px); line-height: 1.15; max-width: 20ch; }
+    .art > p { color: #dbe7ff; max-width: 46ch; font-size: 15px; }
+    .flow { background: rgba(255,255,255,.96); color: var(--ink); border-radius: 16px; box-shadow: 0 24px 60px -20px rgba(0,0,0,.45); max-width: 470px; overflow: hidden; }
+    .flow-h { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 12px 16px; border-bottom: 1px solid var(--line); font-size: 13px; }
+    .flow-h b { font-family: var(--mono); font-size: 12.5px; font-weight: 500; }
+    .flow ol { list-style: none; margin: 0; padding: 8px 16px 14px; }
+    .flow li { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 7px 0; font-size: 13.5px; color: var(--ink-2); }
+    .flow li i { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; background: var(--green-soft); color: var(--green-ink); font-style: normal; font-size: 12px; font-weight: 700; }
+    @media (max-width: 860px) { .split { grid-template-columns: minmax(0, 1fr); } .art { order: -1; padding: 28px 20px; } .flow, .art > p { display: none; } }
   </style>
 </head>
 <body>
-  <div class="pane">
-    <form id="signup-form" novalidate>
-      <div class="brand"><svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#2563eb"/><path d="M9 22l7-13 7 13M12 17h8" stroke="#fff" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>AgentOps</div>
-      <h1>Create your workspace</h1>
-      <p>Start a tenant and an admin account for the console.</p>
-      <label for="company">Company name</label>
-      <input id="company" name="company" required maxlength="200" autocomplete="organization" />
-      <label for="username">Username</label>
-      <input id="username" name="username" required maxlength="64" autocomplete="username" />
-      <label for="password">Password</label>
-      <input id="password" name="password" type="password" required maxlength="256" autocomplete="new-password" />
-      <button type="submit" class="btn primary block" id="submit" style="margin-top:22px">Create account</button>
-      <div id="error" class="banner err hidden" role="alert" style="margin:14px 0 0"></div>
-      <p class="foot">Already have an account? <a href="/login">Sign in</a></p>
-    </form>
+  <div class="split">
+    <div class="pane">
+      <div class="auth-card">
+        <div class="auth-top">
+          <a class="brand" href="/landing"><svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#1d7ff3"/><path d="M9 22l7-13 7 13M12 17h8" stroke="#fff" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>AgentOps</a>
+          <a class="back-link" href="/landing">← Landing</a>
+        </div>
+        <div class="auth-switch">
+          <a href="/login">Sign in</a>
+          <a class="active" href="/signup">Register</a>
+        </div>
+        <form id="signup-form" novalidate>
+          <h1>Create your workspace</h1>
+          <p>Start an isolated tenant and an admin account for the console.</p>
+          <label for="company">Company name</label>
+          <input id="company" name="company" required maxlength="200" autocomplete="organization" placeholder="Acme AI Corp" />
+          <label for="username">Username</label>
+          <input id="username" name="username" required maxlength="64" autocomplete="username" placeholder="alice" />
+          <label for="password">Password</label>
+          <input id="password" name="password" type="password" required maxlength="256" autocomplete="new-password" placeholder="At least 12 characters" />
+          <button type="submit" class="btn primary block" id="submit" style="margin-top:20px">Create account</button>
+          <div id="error" class="banner err hidden" role="alert" style="margin:14px 0 0"></div>
+          <p class="foot">Already have an account? <a href="/login">Sign in</a></p>
+        </form>
+      </div>
+    </div>
+    <div class="art" aria-hidden="true">
+      <svg class="art-poly" viewBox="0 0 800 900" preserveAspectRatio="none"><polygon points="0,900 320,520 680,900" fill="#fff" fill-opacity=".28"/><polygon points="320,520 800,320 800,900" fill="#fff" fill-opacity=".18"/><polygon points="0,240 420,90 320,520" fill="#fff" fill-opacity=".12"/></svg>
+      <h2>Isolated governance for every company.</h2>
+      <p>Your workspace gets its own Postgres Row-Level Security tenant, API keys, custom policy rules, and 2-of-2 human approval inbox.</p>
+      <div class="flow">
+        <div class="flow-h"><span><b>new-tenant</b> → workspace ready</span><span class="pill PASSED">Active</span></div>
+        <ol>
+          <li><i>✓</i>Dual-GUC Postgres RLS enabled<span class="pill PASSED">Isolated</span></li>
+          <li><i>✓</i>Admin role &amp; policy defaults created<span class="pill PASSED">Ready</span></li>
+          <li><i>✓</i>Agent API keys &amp; invites unlocked<span class="pill info">Settings</span></li>
+        </ol>
+      </div>
+    </div>
   </div>
   <script>
     {
@@ -58,19 +101,16 @@
         button.disabled = true; button.textContent = 'Creating…';
         try {
           const r = await fetch('/api/v1/console/signup', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin',
             body: JSON.stringify({ company_name, username, password }),
           });
-          const body = await r.json().catch(() => ({}));
-          if (!r.ok) {
-            showError(body.detail || body.title || 'Sign-up failed.');
-            button.disabled = false; button.textContent = 'Create account';
-            return;
-          }
-          location.href = '/login';
-        } catch (err) {
-          showError('Network error. Try again.');
+          if (r.ok) { location.replace('/'); return; }
+          let detail = `Sign-up failed (HTTP ${r.status}).`;
+          try { const body = await r.json(); if (body && body.detail) detail = String(body.detail); } catch {}
+          showError(detail);
+        } catch {
+          showError('Could not reach the server.');
+        } finally {
           button.disabled = false; button.textContent = 'Create account';
         }
       });

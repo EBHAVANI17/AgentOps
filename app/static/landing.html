@@ -432,7 +432,10 @@
           <a href="#how-it-works">How It Works</a>
           <a href="/">Console</a>
         </div>
-        <a class="lp-nav-cta" href="/">Open Console →</a>
+        <div style="display:flex;gap:10px;align-items:center">
+          <a class="lp-nav-cta" href="/login" style="border-color:rgba(255,255,255,.35);background:transparent">Sign In</a>
+          <a class="lp-nav-cta" id="lp-reg-btn" href="/signup" style="background:#fff;color:var(--blue-ink);border-color:#fff">Register</a>
+        </div>
       </nav>
 
       <div class="lp-hero-grid">
@@ -607,6 +610,12 @@
   </footer>
 
   <script>
+    fetch('/api/v1/console/signup/enabled').then(r => r.json()).then(d => {
+      if (!d.enabled) {
+        const reg = document.getElementById('lp-reg-btn');
+        if (reg) { reg.href = '/'; reg.textContent = 'Open Console →'; }
+      }
+    }).catch(() => {});
     document.querySelectorAll('.lp-tab').forEach(btn => {
       btn.addEventListener('click', () => {
         document.querySelectorAll('.lp-tab').forEach(b => b.classList.remove('active'));

@@ -75,8 +75,10 @@ def send_alert(
     key = dedupe_key or f"{severity}:{title}"
     now = time.monotonic()
     with _LOCK:
-        last = _LAST_SENT.get(key, 0.0)
-        if now - last < _DEDUP_SECONDS:
+        last = _LAST_SENT.get(key)
+        # monotonic() starts near boot, so a 0.0 default would drop every alert
+        # in a freshly started container's first _DEDUP_SECONDS.
+        if last is not None and now - last < _DEDUP_SECONDS:
             return {"status": "deduped"}
         _LAST_SENT[key] = now
 

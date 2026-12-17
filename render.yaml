@@ -19,3 +19,8 @@ services:
         generateValue: true
       - key: DATABASE_URL
         sync: false
+      # Error tracking: paste the DSN from your Sentry project. Empty = off.
+      - key: SENTRY_DSN
+        sync: false
+      - key: SENTRY_ENVIRONMENT
+        value: production

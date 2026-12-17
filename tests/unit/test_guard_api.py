@@ -48,7 +48,7 @@ def _check(key: str, **body) -> dict:
 # ---------------------------------------------------------------- keys
 def test_no_keys_configured_is_503(monkeypatch):
     monkeypatch.delenv("AGENTOPS_API_KEYS", raising=False)
-    monkeypatch.setattr("app.guard.api_keys.active_db_key_count", lambda: 0)
+    monkeypatch.setattr("app.guard.api_keys.any_active_db_key", lambda: False)
     resp = client.post("/api/v1/guard/check", json={"agent_id": "a", "action": "x:y"}, headers=_h("aops_x"))
     assert resp.status_code == 503
 

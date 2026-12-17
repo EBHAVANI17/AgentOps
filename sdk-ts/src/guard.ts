@@ -132,6 +132,26 @@ export interface ProtectOptions<A extends unknown[]> {
   risk?: Risk;
 }
 
+export const MAX_ARGS_JSON = 8000;
+
+/**
+ * A plain-object payload as JSON for the server's argument rules, or undefined.
+ * Too large (or not JSON-able): undefined, and the server treats the fields as missing,
+ * so rules with on_missing "match" still apply.
+ */
+export function structuredArgs(value: unknown): Record<string, unknown> | undefined {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
+  let text: string | undefined;
+  try {
+    text = JSON.stringify(value, (_k, v) => (typeof v === "bigint" ? v.toString() : v));
+  } catch {
+    return undefined;
+  }
+  if (!text || text.length > MAX_ARGS_JSON) return undefined;
+  const parsed: unknown = JSON.parse(text);
+  return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : undefined;
+}
+
 export function describe(value: unknown): string {
   if (typeof value === "string") return value.length <= MAX_PAYLOAD ? value : value.slice(0, MAX_PAYLOAD - 14) + "...[truncated]";
   let text: string;
@@ -278,6 +298,8 @@ export class Guard {
       estimated_tokens: options.estimatedTokens ?? 500,
       source: this.source,
     };
+    const args = structuredArgs(options.payload);
+    if (args) body.args = args;
     const region = options.targetRegion ?? this.targetRegion;
     if (region) body.target_region = region;
     try {

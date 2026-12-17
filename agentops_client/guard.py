@@ -134,6 +134,27 @@ def _trace_headers(headers: dict[str, str]) -> None:
         pass
 
 
+MAX_ARGS_JSON = 8000
+
+
+def _structured_args(value: Any) -> Optional[dict]:
+    """A dict payload as plain JSON for the server's argument rules, or None.
+
+    Values that are not JSON become strings. Too large: None, and the server treats
+    the fields as missing (rules with on_missing="match" still apply).
+    """
+    if not isinstance(value, dict):
+        return None
+    try:
+        text = json.dumps(value, default=str, ensure_ascii=False, allow_nan=False)
+    except (TypeError, ValueError):
+        return None
+    if len(text) > MAX_ARGS_JSON:
+        return None
+    data = json.loads(text)
+    return data if isinstance(data, dict) else None
+
+
 def _describe(value: Any) -> str:
     try:
         text = json.dumps(value, default=str, ensure_ascii=False, sort_keys=True)
@@ -259,6 +280,9 @@ class Guard:
             "estimated_tokens": estimated_tokens,
             "source": self.source,
         }
+        args = _structured_args(payload)
+        if args is not None:
+            body["args"] = args
         region = target_region or self.target_region
         if region:
             body["target_region"] = region

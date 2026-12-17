@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from datetime import datetime, timezone
 from uuid import uuid4
 
@@ -46,7 +47,7 @@ def test_live_sandboxed_subprocess_worker():
         session.execute(sa.text("INSERT INTO public.tasks (id, tenant_id, agent_id, task_execution_state, prompt_payload, created_at, updated_at) VALUES (:id,:t,:a,'QUEUED','{}'::jsonb,:now,:now)"), {"id": task_id, "t": tenant_id, "a": agent_id, "now": now})
         session.execute(sa.text("INSERT INTO public.approval_outbox (outbox_id, approval_id, tenant_id, execution_id, task_id, agent_id, tool_name, tool_version, risk_tier, status, payload_snapshot, tool_class, created_at, updated_at) VALUES (:o,:ap,:t,:e,:task,:a,:tool,'1.0.0','LOW','pending_claim','{\"parameters\":{\"service\":\"payment-api\"}}'::jsonb,'class_c',:now,:now)"), {"o": outbox_id, "ap": str(uuid4()), "t": tenant_id, "e": uuid4().hex, "task": task_id, "a": agent_id, "tool": TOOL, "now": now})
 
-    worker = SandboxedSubprocessWorker(session_factory=runtime_factory, identity=identity, dispatch_id="sb-1", tool_class="class_c", timeout_seconds=60.0, project_root="C:\\Users\\Bhavani\\Agent Op\\agentops-platform")
+    worker = SandboxedSubprocessWorker(session_factory=runtime_factory, identity=identity, dispatch_id="sb-1", tool_class="class_c", timeout_seconds=60.0, project_root=str(Path(__file__).resolve().parents[2]))
     res = worker.process_one()
     assert res is not None and res["status"] == "dispatched_complete", res
     assert res["output"]["sandboxed"] is True

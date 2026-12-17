@@ -247,8 +247,12 @@ def _presented_key(request: Request) -> Optional[str]:
     return (request.headers.get("x-agentops-key") or "").strip() or None
 
 
-def active_db_key_count() -> int:
-    """Number of non-revoked DB keys, or 0 if the table is unavailable."""
+def any_active_db_key() -> Optional[bool]:
+    """Whether any non-revoked DB key exists in any tenant. None when it can't be told.
+
+    Uses fn_any_active_agent_api_key (e2e5017): a plain count by the runtime role sees no
+    rows, because RLS limits it to the current tenant.
+    """
     try:
         from app.db.session import get_default_session_factory
         import sqlalchemy as sa
@@ -256,30 +260,28 @@ def active_db_key_count() -> int:
         session = get_default_session_factory()()
         try:
             with session.begin():
-                n = session.execute(
-                    sa.text("SELECT count(*) FROM public.agent_api_keys WHERE revoked_at IS NULL")
-                ).scalar()
+                found = session.execute(sa.text("SELECT public.fn_any_active_agent_api_key()")).scalar()
         finally:
             session.close()
-        return int(n or 0)
-    except Exception:  # noqa: BLE001
-        return 0
+        return bool(found)
+    except Exception:  # noqa: BLE001 - no DB, or migration e2e5017 not applied yet
+        return None
 
 
 def require_api_key(request: Request) -> ApiKey:
     """FastAPI dependency: 503 when no keys are set up, 401 for a missing or wrong key."""
-    env = configured_keys()
-    if not env and active_db_key_count() == 0:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=(
-                "No API keys are configured. Run scripts/create_api_key.py "
-                "or create a key in the console."
-            ),
-        )
     presented = _presented_key(request)
     key = authenticate_any(presented) if presented else None
     if key is None:
+        # Only claim "nothing configured" when we know no DB key exists either.
+        if not configured_keys() and any_active_db_key() is False:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=(
+                    "No API keys are configured. Run scripts/create_api_key.py "
+                    "or create a key in the console."
+                ),
+            )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Missing or invalid API key.",

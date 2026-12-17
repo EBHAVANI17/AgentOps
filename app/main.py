@@ -41,6 +41,8 @@ from app.security.dependencies import (
 )
 from app.security.identity import AgentIdentity
 
+from app.observability.error_tracking import init_error_tracking
+
 logger = logging.getLogger("agentops.runtime")
 
 @asynccontextmanager
@@ -57,6 +59,9 @@ async def lifespan(_app: FastAPI):
         await asyncio.to_thread(stop_event_relay)
         await asyncio.to_thread(TELEMETRY.shutdown)
 
+
+# Sentry (SENTRY_DSN); off unless configured. Must run before the app is created.
+init_error_tracking(service_version="0.2.4")
 
 app = FastAPI(
     lifespan=lifespan,

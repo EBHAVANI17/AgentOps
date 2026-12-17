@@ -20,6 +20,8 @@ Server-side policy (cannot be weakened by the client):
   AGENTOPS_GUARD_REQUIRE_APPROVAL  comma list of action prefixes that always need approval
                                    (default "critical:"); a client may ask for more, never less
   AGENTOPS_GUARD_ALLOWED_REGIONS   regions actions may run in (default us-east-1,eu-central-1)
+  AGENTOPS_GUARD_ARG_RULES         JSON list of argument rules, e.g. "refunds over 500 need
+                                   approval" (app/guard/arg_rules.py); tenants can set their own
 Tenant and roles come from the API key (see app/guard/api_keys.py).
 """
 
@@ -32,7 +34,7 @@ from datetime import datetime, timezone
 from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.agents.runtime import ExecutionState
 from app import live_ops
@@ -44,6 +46,13 @@ from app.guard.api_keys import (
     require_api_key,
     revoke_db_key,
     valid_name,
+)
+from app.guard.arg_rules import (
+    ArgRuleError,
+    args_from_request,
+    check_args_size,
+    evaluate,
+    normalize_args,
 )
 from app.guard.policy_store import get_tenant_policy, upsert_tenant_policy
 from app.guard.store import ALLOW, DENY, EXPIRED, PENDING, STORE, Decision, age_seconds
@@ -134,6 +143,14 @@ class GuardCheckRequest(BaseModel):
     target_region: Optional[str] = Field(default=None, min_length=1, max_length=64)
     estimated_tokens: int = Field(default=500, ge=1, le=500_000)
     source: str = Field(default="api", pattern=_SOURCE_RE)
+    # Structured arguments for argument rules. Optional: without it, a payload that is a
+    # JSON object is used. Never stored as-is; the scrubbed payload is the audit record.
+    args: Optional[dict[str, Any]] = None
+
+    @field_validator("args")
+    @classmethod
+    def _args_size(cls, value: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
+        return normalize_args(value)
 
 
 class GuardResultRequest(BaseModel):
@@ -229,10 +246,40 @@ def _own(decision_id: str, key: ApiKey) -> Decision:
 @router.post("/check", summary="Ask AgentOps before an agent acts")
 def check(body: GuardCheckRequest, request: Request, key: ApiKey = Depends(require_api_key)) -> dict[str, Any]:
     started_ns = time.time_ns()
-    regions = allowed_regions(key.tenant_id)
+    policy = get_tenant_policy(key.tenant_id)
+    regions = list(policy.allowed_regions)
     payload = SensitiveDataScrubber.scrub_text(body.payload)
     resource = body.resource.strip() or f"agent://{body.agent_id}"
     scrubbed_resource = SensitiveDataScrubber.scrub_text(resource)[:200]
+
+    # Argument rules run on the raw arguments (amounts must not be scrubbed away) and
+    # before anything else, so a deny never reaches the pipeline.
+    rule_outcome = evaluate(
+        policy.arg_rules,
+        body.action,
+        args_from_request(body.args, body.payload),
+        config_error=policy.arg_rules_error,
+    )
+    if rule_outcome.deny:
+        decision = Decision(
+            decision_id=f"ar-{uuid.uuid4().hex}",
+            tenant_id=key.tenant_id,
+            key_label=key.label,
+            agent_id=body.agent_id,
+            source=body.source,
+            action=body.action,
+            resource=scrubbed_resource,
+            payload=payload,
+            redacted=payload != body.payload,
+            status=DENY,
+            reason=rule_outcome.reason(),
+            trace_id=uuid.uuid4().hex,
+            decided_at=datetime.now(timezone.utc).isoformat(),
+            blocked_by="arg_rule",
+            violations=rule_outcome.violations(),
+        )
+        STORE.add(decision)
+        return decision.public()
 
     dm_advice = None
     try:
@@ -282,6 +329,7 @@ def check(body: GuardCheckRequest, request: Request, key: ApiKey = Depends(requi
         payload=payload,
         estimated_tokens=body.estimated_tokens,
         require_approval=body.risk == "high"
+        or rule_outcome.require_approval
         or (dm_advice.force_approval if dm_advice is not None else False),
     )
     resp = live_ops.run_pipeline(req, _runtime(key.tenant_id))
@@ -300,6 +348,10 @@ def check(body: GuardCheckRequest, request: Request, key: ApiKey = Depends(requi
         trace_id=resp.trace_id,
     )
     _apply_run(decision, resp)
+    if rule_outcome.require_approval:
+        decision.violations = [*decision.violations, *rule_outcome.violations()]
+        if decision.status == PENDING:
+            decision.reason = f"{decision.reason} {rule_outcome.reason()}".strip()
     STORE.add(decision)
     TELEMETRY.record_check(decision, resp, started_ns=started_ns, headers=request.headers)
     out = decision.public()
@@ -572,14 +624,21 @@ def console_get_policy(request: Request) -> dict[str, Any]:
             "deny_prefixes": list(d.deny_prefixes),
             "approval_required_prefixes": list(d.approval_required_prefixes),
             "allowed_regions": list(d.allowed_regions),
+            "arg_rules": [r.to_dict() for r in d.arg_rules],
+            "arg_rules_error": d.arg_rules_error,
         }
-    policy = get_tenant_policy(tenant_id)
+    return _policy_out(tenant_id, get_tenant_policy(tenant_id))
+
+
+def _policy_out(tenant_id: str, policy: Any) -> dict[str, Any]:
     return {
         "tenant_id": tenant_id,
         "source": policy.source,
         "deny_prefixes": list(policy.deny_prefixes),
         "approval_required_prefixes": list(policy.approval_required_prefixes),
         "allowed_regions": list(policy.allowed_regions),
+        "arg_rules": [r.to_dict() for r in policy.arg_rules],
+        "arg_rules_error": policy.arg_rules_error,
     }
 
 
@@ -587,24 +646,59 @@ class ConsolePolicyUpdate(BaseModel):
     deny_prefixes: list[str] = Field(default_factory=list)
     approval_required_prefixes: list[str] = Field(default_factory=lambda: ["critical:"])
     allowed_regions: list[str] = Field(default_factory=lambda: ["us-east-1", "eu-central-1"])
+    # Omit to keep the stored rules (older console pages do not send this field).
+    arg_rules: Optional[list[dict[str, Any]]] = None
+
+
+class ConsoleArgRuleTest(BaseModel):
+    action: str = Field(min_length=1, max_length=120, pattern=_ACTION_RE)
+    args: dict[str, Any] = Field(default_factory=dict)
+    # Rules to try; omit to test the tenant's saved rules.
+    arg_rules: Optional[list[dict[str, Any]]] = None
+
+    @field_validator("args")
+    @classmethod
+    def _args_size(cls, value: dict[str, Any]) -> dict[str, Any]:
+        return check_args_size(value) or {}
 
 
 @console_router.put("/policy", summary="Update guard policy for the signed-in tenant")
 def console_put_policy(body: ConsolePolicyUpdate, request: Request) -> dict[str, Any]:
     username, tenant_id = _require_console_admin(request)
-    policy = upsert_tenant_policy(
-        tenant_id,
-        deny_prefixes=body.deny_prefixes,
-        approval_required_prefixes=body.approval_required_prefixes,
-        allowed_regions=body.allowed_regions,
-        updated_by=username,
-    )
+    try:
+        policy = upsert_tenant_policy(
+            tenant_id,
+            deny_prefixes=body.deny_prefixes,
+            approval_required_prefixes=body.approval_required_prefixes,
+            allowed_regions=body.allowed_regions,
+            updated_by=username,
+            arg_rules=body.arg_rules,
+        )
+    except ArgRuleError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    return _policy_out(tenant_id, policy)
+
+
+@console_router.post("/policy/arg-rules/test", summary="Try argument rules against sample arguments")
+def console_test_arg_rules(body: ConsoleArgRuleTest, request: Request) -> dict[str, Any]:
+    """Dry run: says what the guard would do with these arguments. Saves and records nothing."""
+    from app.guard.arg_rules import parse_rules
+
+    _, tenant_id = _require_console_admin(request)
+    if body.arg_rules is not None:
+        try:
+            rules, error = parse_rules(body.arg_rules), None
+        except ArgRuleError as exc:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    else:
+        policy = get_tenant_policy(tenant_id)
+        rules, error = policy.arg_rules, policy.arg_rules_error
+    outcome = evaluate(rules, body.action, body.args, config_error=error)
+    effect = "deny" if outcome.deny else "require_approval" if outcome.require_approval else "no_rule_matched"
     return {
-        "tenant_id": tenant_id,
-        "source": policy.source,
-        "deny_prefixes": list(policy.deny_prefixes),
-        "approval_required_prefixes": list(policy.approval_required_prefixes),
-        "allowed_regions": list(policy.allowed_regions),
+        "effect": effect,
+        "reason": outcome.reason() if effect != "no_rule_matched" else "No argument rule matched.",
+        "matched": outcome.violations(),
     }
 
 

@@ -1,11 +1,13 @@
-"""Per-tenant guard policy (deny / approval prefixes, regions). Env is the global default."""
+"""Per-tenant guard policy (deny / approval prefixes, regions, argument rules). Env is the global default."""
 
 from __future__ import annotations
 
 import logging
 import os
 from dataclasses import dataclass
-from typing import Optional
+from typing import Any, Optional
+
+from app.guard.arg_rules import ArgRule, ArgRuleError, env_rules, parse_rules
 
 logger = logging.getLogger("agentops.guard.policy_store")
 
@@ -21,9 +23,13 @@ class TenantGuardPolicy:
     approval_required_prefixes: tuple[str, ...]
     allowed_regions: tuple[str, ...]
     source: str = "env"  # env | db
+    arg_rules: tuple[ArgRule, ...] = ()
+    # Set when the rules could not be read; the guard then denies (fail closed).
+    arg_rules_error: Optional[str] = None
 
 
 def env_defaults() -> TenantGuardPolicy:
+    rules, rules_error = env_rules()
     return TenantGuardPolicy(
         tenant_id="*",
         deny_prefixes=tuple(_prefixes("AGENTOPS_GUARD_DENY")),
@@ -34,7 +40,17 @@ def env_defaults() -> TenantGuardPolicy:
             _prefixes("AGENTOPS_GUARD_ALLOWED_REGIONS", "us-east-1,eu-central-1")
         ),
         source="env",
+        arg_rules=rules,
+        arg_rules_error=rules_error,
     )
+
+
+def _db_arg_rules(raw: Any) -> tuple[tuple[ArgRule, ...], Optional[str]]:
+    try:
+        return parse_rules(raw if raw is not None else []), None
+    except ArgRuleError as exc:
+        logger.error("stored argument rules are invalid; matching actions are denied: %s", exc)
+        return (), f"stored argument rules are invalid ({exc})"
 
 
 def get_tenant_policy(tenant_id: str) -> TenantGuardPolicy:
@@ -48,7 +64,7 @@ def get_tenant_policy(tenant_id: str) -> TenantGuardPolicy:
             row = session.execute(
                 sa.text(
                     """
-                    SELECT tenant_id, deny_prefixes, approval_required_prefixes, allowed_regions
+                    SELECT *
                     FROM public.tenant_guard_policies
                     WHERE tenant_id = :t
                     """
@@ -63,6 +79,8 @@ def get_tenant_policy(tenant_id: str) -> TenantGuardPolicy:
             approval_required_prefixes=defaults.approval_required_prefixes,
             allowed_regions=defaults.allowed_regions,
             source="env",
+            arg_rules=defaults.arg_rules,
+            arg_rules_error=defaults.arg_rules_error,
         )
     if row is None:
         return TenantGuardPolicy(
@@ -71,7 +89,15 @@ def get_tenant_policy(tenant_id: str) -> TenantGuardPolicy:
             approval_required_prefixes=defaults.approval_required_prefixes,
             allowed_regions=defaults.allowed_regions,
             source="env",
+            arg_rules=defaults.arg_rules,
+            arg_rules_error=defaults.arg_rules_error,
         )
+    # A tenant row owns its rules, even an empty list. Before migration e2e5017 the
+    # column is absent; fall back to the env rules then.
+    if "arg_rules" in row:
+        rules, rules_error = _db_arg_rules(row["arg_rules"])
+    else:
+        rules, rules_error = defaults.arg_rules, defaults.arg_rules_error
     return TenantGuardPolicy(
         tenant_id=str(row["tenant_id"]),
         deny_prefixes=tuple(row["deny_prefixes"] or ()),
@@ -80,6 +106,8 @@ def get_tenant_policy(tenant_id: str) -> TenantGuardPolicy:
         ),
         allowed_regions=tuple(row["allowed_regions"] or defaults.allowed_regions),
         source="db",
+        arg_rules=rules,
+        arg_rules_error=rules_error,
     )
 
 
@@ -90,7 +118,14 @@ def upsert_tenant_policy(
     approval_required_prefixes: list[str],
     allowed_regions: list[str],
     updated_by: Optional[str] = None,
+    arg_rules: Optional[list[dict[str, Any]]] = None,
 ) -> TenantGuardPolicy:
+    """Save the tenant's policy. `arg_rules=None` leaves stored argument rules unchanged.
+
+    Raises ArgRuleError (before writing anything) when the rules are invalid.
+    """
+    import json
+
     import sqlalchemy as sa
 
     from app.db.session import tenant_session
@@ -101,6 +136,7 @@ def upsert_tenant_policy(
         "us-east-1",
         "eu-central-1",
     ]
+    new_rules = parse_rules(arg_rules) if arg_rules is not None else None
     with tenant_session(tenant_id) as session:
         session.execute(
             sa.text(
@@ -124,10 +160,15 @@ def upsert_tenant_policy(
                 "by": updated_by,
             },
         )
-    return TenantGuardPolicy(
-        tenant_id=tenant_id,
-        deny_prefixes=tuple(deny),
-        approval_required_prefixes=tuple(approval),
-        allowed_regions=tuple(regions),
-        source="db",
-    )
+        if new_rules is not None:
+            session.execute(
+                sa.text(
+                    """
+                    UPDATE public.tenant_guard_policies
+                    SET arg_rules = CAST(:rules AS jsonb)
+                    WHERE tenant_id = :t
+                    """
+                ),
+                {"t": tenant_id, "rules": json.dumps([r.to_dict() for r in new_rules])},
+            )
+    return get_tenant_policy(tenant_id)

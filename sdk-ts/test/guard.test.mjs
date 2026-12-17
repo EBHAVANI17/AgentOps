@@ -12,7 +12,18 @@ test("check sends the guard API body with the key in the header", async () => {
   const call = fake.calls[0];
   assert.equal(call.path, "/api/v1/guard/check");
   assert.equal(call.headers.Authorization, "Bearer aops_test");
-  assert.deepEqual(call.body, { agent_id: "ops-bot", action: "k8s:restart", resource: "svc://api", payload: '{"name":"api"}', risk: "normal", estimated_tokens: 500, source: "sdk-ts" });
+  assert.deepEqual(call.body, { agent_id: "ops-bot", action: "k8s:restart", resource: "svc://api", payload: '{"name":"api"}', risk: "normal", estimated_tokens: 500, source: "sdk-ts", args: { name: "api" } });
+});
+
+test("object payloads are also sent as structured args for argument rules", async () => {
+  const fake = fakeAgentOps();
+  const g = make(fake);
+  await g.check("payments:refund", { payload: { amount: 750, currency: "USD", big: 10n } });
+  assert.deepEqual(fake.calls[0].body.args, { amount: 750, currency: "USD", big: "10" });
+  await g.check("x:y", { payload: "plain text" });
+  assert.equal("args" in fake.calls[1].body, false);
+  await g.check("x:y", { payload: { blob: "x".repeat(9000) } });
+  assert.equal("args" in fake.calls[2].body, false, "oversized args are left out, not sent");
 });
 
 test("authorize throws ActionBlocked on deny", async () => {

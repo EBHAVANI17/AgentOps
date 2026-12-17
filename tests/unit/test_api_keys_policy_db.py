@@ -97,3 +97,27 @@ def test_console_create_key_and_policy(monkeypatch):
     assert put.status_code == 200 and put.json()["source"] == "db"
     got = c.get("/api/v1/guard/console/policy").json()
     assert got["deny_prefixes"] == ["blocked:"]
+
+
+def test_db_key_works_without_env_keys(monkeypatch):
+    """Regression: the runtime role can't count keys across tenants (RLS), so a server with
+    only console-created keys used to answer 503 "No API keys are configured" to everyone."""
+    from app.guard.api_keys import any_active_db_key
+    from app.security.tenancy import ensure_tenant
+
+    _require_db()
+    if any_active_db_key() is None:
+        pytest.skip("e2e5017 not available")
+    monkeypatch.setenv("AGENTOPS_API_KEYS", "")
+    monkeypatch.setenv("AGENTOPS_GUARD_DURABLE", "off")
+    tenant = f"tenant-only-db-{uuid4().hex[:8]}"
+    ensure_tenant(tenant)
+    plaintext, _ = create_db_key(tenant_id=tenant, label=f"bot-{uuid4().hex[:6]}", roles=("agent",))
+    assert any_active_db_key() is True
+    c = TestClient(app)
+    ok = c.post("/api/v1/guard/check", json={"agent_id": "a", "action": "data:analyze"},
+                headers={"Authorization": f"Bearer {plaintext}"})
+    assert ok.status_code == 200, ok.text
+    bad = c.post("/api/v1/guard/check", json={"agent_id": "a", "action": "data:analyze"},
+                 headers={"Authorization": "Bearer aops_wrong"})
+    assert bad.status_code == 401

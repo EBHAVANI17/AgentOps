@@ -25,7 +25,7 @@ outbox to background workers.
 | `sdk-ts/` | TypeScript/JavaScript SDK (`Guard`, `governTools` for the Vercel AI SDK, Mastra, LangChain.js and the OpenAI Agents SDK). See [sdk-ts/README.md](sdk-ts/README.md) |
 | `examples/` | Quickstart, LangChain, OpenAI Agents SDK, CrewAI, Claude Agent SDK, Claude Code settings, and MCP client configs (local and remote) |
 | `Dockerfile`, `compose.yaml` | Server image; `docker compose --profile app up` runs it with Postgres |
-| `migrations/` | Alembic migrations (head: `e2e5004`) |
+| `migrations/` | Alembic migrations (head: `e2e5017`) |
 | `scripts/` | DB role bootstrap, worker runner, offline E2E demo |
 | `tests/` | Unit, security, E2E and DB test suites (see below) |
 | `docs/` | Architecture, audit and evidence records (historical; read-only) |
@@ -168,9 +168,48 @@ What the server enforces regardless of the client:
 - `AGENTOPS_GUARD_DENY` lists action prefixes that are always denied.
 - `AGENTOPS_GUARD_REQUIRE_APPROVAL` (default `critical:`) lists prefixes that always need approval.
 - `AGENTOPS_GUARD_ALLOWED_REGIONS` sets where actions may run.
+- Argument rules (below) deny or require approval based on what is inside the call.
 - Payloads and results are scrubbed of secrets before they are stored.
 
 The SDK and the gateways fail closed when the server can't be reached.
+
+#### Argument rules
+
+Prefix rules only see the action name. Argument rules look inside the call, so "refunds over
+$500 need approval" or "never touch prod" can be written once on the server:
+
+```json
+[
+  {"name": "refund-over-500", "action": "payments:refund", "field": "amount",
+   "op": "gt", "value": 500, "effect": "require_approval",
+   "reason": "Refunds over $500 need two reviewers."},
+  {"name": "no-prod-writes", "action": "db:", "field": "env",
+   "op": "eq", "value": "prod", "effect": "deny"}
+]
+```
+
+- `action`: an action prefix, a glob (`db:*:delete`) or `*`. `field`: a dotted path
+  (`customer.country`, `items.0.qty`). `op`: `gt`, `gte`, `lt`, `lte`, `eq`, `ne`, `in`,
+  `not_in`, `contains`, `starts_with`, `ends_with`. `effect`: `deny` or `require_approval`;
+  deny wins when both match.
+- **Fail closed:** a missing field counts as a match unless the rule says `"on_missing": "skip"`,
+  and so does a value that can't be compared (text where a number is expected). Invalid rules
+  deny every action and the console shows why. There is no regular-expression operator, so one
+  tenant's rule can't stall the shared server.
+- Where the arguments come from: the SDKs send a dict/object payload as `args`, so
+  `@guard.protect`, the framework plug-ins, the MCP gateways and the Claude Code hook need no
+  change. The decorator, plug-ins and gateways send the call's own arguments (`amount`); the
+  Claude Code hook sends `{"tool", "input", ...}`, so its rules use paths like `input.command`. Raw API callers send `"args": {...}` with `/guard/check` (up to 8,000 characters of
+  JSON); without it, a payload that is a JSON object is used.
+- Tenants edit and dry-run their rules in the console (Settings, "Tenant Guard Policy" and
+  "Test argument rules"), or with `PUT /api/v1/guard/console/policy` (`arg_rules`) and
+  `POST /api/v1/guard/console/policy/arg-rules/test`. A tenant's own rules replace
+  `AGENTOPS_GUARD_ARG_RULES` for that tenant. Needs migration `e2e5017`.
+- Matched rules are recorded on the decision (`violations: ["arg_rule:<name>"]`) and in the reason
+  reviewers see.
+- Rules judge the arguments the client reports. Through the MCP gateway those are the real tool
+  arguments; with hand-written SDK calls they are what the code passes. Pair rules with
+  credentials that only the governed path holds.
 
 Both MCP gateways also defend against malicious MCP servers. They hide tools whose descriptions
 carry hidden instructions (tool poisoning) and quarantine tools whose definition changed after

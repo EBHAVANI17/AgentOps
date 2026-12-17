@@ -605,7 +605,23 @@
             <input id="pol-appr" placeholder="critical:, billing:" />
             <label for="pol-reg">Allowed regions</label>
             <input id="pol-reg" placeholder="us-east-1, eu-central-1" />
+            <label for="pol-rules">Argument rules (JSON list)</label>
+            <textarea id="pol-rules" style="min-height:150px" spellcheck="false" placeholder='[{"name": "refund-over-500", "action": "payments:refund", "field": "amount", "op": "gt", "value": 500, "effect": "require_approval"}]'></textarea>
+            <p class="muted" style="font-size:12.5px;margin-top:6px">Rules that look inside an action's arguments. <span class="mono">op</span>: gt, gte, lt, lte, eq, ne, in, not_in, contains, starts_with, ends_with. <span class="mono">effect</span>: deny or require_approval. If the field is missing the rule still applies, unless you add <span class="mono">"on_missing": "skip"</span>.</p>
+            <div id="pol-rules-error" class="banner warn hidden" style="margin-top:8px"></div>
             <button class="btn primary sm" style="margin-top:14px" onclick="savePolicy()">Save policy</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-h"><div><h2>Test argument rules</h2><p>Try the rules above against sample arguments. Nothing is saved or recorded.</p></div></div>
+          <div class="card-b">
+            <label for="rt-action">Action</label>
+            <input id="rt-action" placeholder="payments:refund" />
+            <label for="rt-args">Arguments (JSON object)</label>
+            <textarea id="rt-args" style="min-height:70px" spellcheck="false" placeholder='{"amount": 750, "currency": "USD"}'></textarea>
+            <button class="btn sm" style="margin-top:12px" onclick="testArgRules()">Test</button>
+            <div id="rt-result" class="muted hidden" style="font-size:13px;margin-top:10px"></div>
           </div>
         </div>
 
@@ -1052,6 +1068,11 @@
       $('pol-deny').value = (pol.deny_prefixes || []).join(', ');
       $('pol-appr').value = (pol.approval_required_prefixes || []).join(', ');
       $('pol-reg').value = (pol.allowed_regions || []).join(', ');
+      $('pol-rules').value = (pol.arg_rules || []).length ? JSON.stringify(pol.arg_rules, null, 2) : '';
+      rulesLoaded = true;
+      const re = $('pol-rules-error');
+      re.textContent = pol.arg_rules_error ? `These rules could not be read, so every action is denied: ${pol.arg_rules_error}` : '';
+      re.classList.toggle('hidden', !pol.arg_rules_error);
     } catch (err) { showError(err.message); }
 
     try {
@@ -1106,20 +1127,46 @@
       refreshOps();
     } catch (err) { showError(err.message); }
   }
+  // Only send arg_rules once they were loaded, so a failed load can't wipe saved rules.
+  let rulesLoaded = false;
+  function readJson(id, fallback, what) {
+    const text = $(id).value.trim();
+    if (!text) return fallback;
+    try { return JSON.parse(text); }
+    catch (err) { throw new Error(`${what} is not valid JSON: ${err.message}`); }
+  }
   async function savePolicy() {
     showError(null);
     const split = id => $(id).value.split(',').map(s => s.trim()).filter(Boolean);
     try {
+      const body = { deny_prefixes: split('pol-deny'), approval_required_prefixes: split('pol-appr'), allowed_regions: split('pol-reg') };
+      if (rulesLoaded) body.arg_rules = readJson('pol-rules', [], 'Argument rules');
       await fetchJson('/api/v1/guard/console/policy', {
         method: 'PUT', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ deny_prefixes: split('pol-deny'), approval_required_prefixes: split('pol-appr'), allowed_regions: split('pol-reg') }),
+        body: JSON.stringify(body),
       });
       toast('Tenant policy saved.');
       loadSettings();
     } catch (err) { showError(err.message); }
   }
 
-  Object.assign(window, { runLive, signQuorum, signOut, downloadReport, loadHistory, loadSettings, createInvite, revokeInvite, createApiKey, savePolicy });
+  async function testArgRules() {
+    showError(null);
+    const out = $('rt-result');
+    try {
+      const action = $('rt-action').value.trim();
+      if (!action) throw new Error('Enter an action to test, such as payments:refund.');
+      const res = await post('/api/v1/guard/console/policy/arg-rules/test', {
+        action,
+        args: readJson('rt-args', {}, 'Arguments'),
+        arg_rules: readJson('pol-rules', [], 'Argument rules'),
+      });
+      out.innerHTML = `<b>${esc(res.reason)}</b>`;
+      out.classList.remove('hidden');
+    } catch (err) { showError(err.message); }
+  }
+
+  Object.assign(window, { runLive, signQuorum, signOut, downloadReport, loadHistory, loadSettings, createInvite, revokeInvite, createApiKey, savePolicy, testArgRules });
   show(location.hash.slice(1) || 'overview');
   loadConsoleUser().then(refreshOps);
   health();

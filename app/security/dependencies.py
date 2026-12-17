@@ -69,19 +69,16 @@ def get_identity_resolver() -> IdentityResolver:
     return _default_identity_resolver
 
 
-def get_current_agent(
+def get_bearer_token(
     request: Request,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(security_scheme)],
-    verifier: Annotated[JwtVerifier, Depends(get_jwt_verifier)],
-    resolver: Annotated[IdentityResolver, Depends(get_identity_resolver)],
-) -> AgentIdentity:
+) -> str:
     """
-    Authoritative FastAPI authentication dependency for AgentOps.
+    Validates the Authorization header shape and returns the raw Bearer token.
 
-    Extracts Bearer token, cryptographically verifies asymmetric signature,
-    and resolves authoritative AgentIdentity from the persistent registry.
-
-    Never constructs AgentIdentity from unverified request parameters or JWT claims.
+    Runs before the verifier and resolver dependencies (which open database
+    sessions), so a missing or malformed header is always a 401, even when the
+    registry database is unreachable.
     """
     # Inspect raw header first to provide explicit scheme error if not Bearer
     auth_header = request.headers.get("authorization")
@@ -119,7 +116,25 @@ def get_current_agent(
             detail="Missing or empty Bearer token.",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    return token
 
+
+def get_current_agent(
+    request: Request,
+    # Declared first: FastAPI resolves dependencies in order, so header checks
+    # reject bad requests before the DB-backed verifier/resolver are built.
+    token: Annotated[str, Depends(get_bearer_token)],
+    verifier: Annotated[JwtVerifier, Depends(get_jwt_verifier)],
+    resolver: Annotated[IdentityResolver, Depends(get_identity_resolver)],
+) -> AgentIdentity:
+    """
+    Authoritative FastAPI authentication dependency for AgentOps.
+
+    Extracts Bearer token, cryptographically verifies asymmetric signature,
+    and resolves authoritative AgentIdentity from the persistent registry.
+
+    Never constructs AgentIdentity from unverified request parameters or JWT claims.
+    """
     # 1. Cryptographic token verification (Safe pre-authentication public key lookup)
     try:
         verified_token: VerifiedToken = verifier.verify_token(token)

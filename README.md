@@ -210,6 +210,21 @@ never exported.
 To try it locally: `docker compose --profile otel up -d jaeger`, set `OTEL_METRICS_EXPORTER=none`
 (Jaeger stores traces only), restart the server and open http://127.0.0.1:16686.
 
+### Error tracking: Sentry
+
+Set `SENTRY_DSN` (from a Sentry project) and unhandled errors are reported with a stack trace and
+the deploy they came from (`RENDER_GIT_COMMIT` on Render). It is off while `SENTRY_DSN` is empty.
+Request bodies, cookies, IP addresses, auth and API-key headers, stack-frame variables and LLM/MCP
+inputs and outputs are never sent, and every event goes through the same secret scrubber as stored
+payloads (`app/observability/error_tracking.py`). `SENTRY_TRACES_SAMPLE_RATE` (default `0`) adds
+performance traces.
+
+### Continuous integration
+
+`.github/workflows/ci.yml` runs on every push to `main` and every pull request: the unit tests,
+the security and E2E suites against a fresh PostgreSQL 17 (roles bootstrapped and migrated as in
+Setup), the 23-step demo, the TypeScript SDK tests, and a Docker image build.
+
 ### Self-hosting with Docker
 
 `docker compose --profile app up -d --build` builds the server image (non-root, with a health

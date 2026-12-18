@@ -22,6 +22,9 @@ Server-side policy (cannot be weakened by the client):
   AGENTOPS_GUARD_ALLOWED_REGIONS   regions actions may run in (default us-east-1,eu-central-1)
   AGENTOPS_GUARD_ARG_RULES         JSON list of argument rules, e.g. "refunds over 500 need
                                    approval" (app/guard/arg_rules.py); tenants can set their own
+  AGENTOPS_GUARD_PII_MODE          what to do with personal data found in a check: off, redact
+                                   (default: allow and mask it in the audit log), approval or
+                                   block (app/guard/pii.py); also _PII_KINDS, _PII_ALLOW_ACTIONS
 Tenant and roles come from the API key (see app/guard/api_keys.py).
 """
 
@@ -54,8 +57,10 @@ from app.guard.arg_rules import (
     evaluate,
     normalize_args,
 )
+from app.guard import grants, pii
 from app.guard.policy_store import get_tenant_policy, upsert_tenant_policy
 from app.guard.store import ALLOW, DENY, EXPIRED, PENDING, STORE, Decision, age_seconds
+from app.integrations import slack
 from app.observability.scrubber import SensitiveDataScrubber
 from app.observability.telemetry import TELEMETRY
 from app.security.operator_auth import current_operator_session, current_tenant_id
@@ -171,6 +176,11 @@ class GuardBlockedRequest(BaseModel):
     source: str = Field(default="api", pattern=_SOURCE_RE)
 
 
+def _audit(policy: Any, text: str) -> str:
+    """The copy of client text that is stored: secrets scrubbed, personal data masked."""
+    return pii.audit_text(policy.pii, SensitiveDataScrubber.scrub_text(text or ""))
+
+
 def _blocked_step(resp: live_ops.LiveRunResponse) -> Optional[live_ops.StepTrace]:
     return next((s for s in resp.steps if s.status in {"BLOCKED", "FAILED"}), None)
 
@@ -211,6 +221,7 @@ def _on_run(resp: live_ops.LiveRunResponse) -> None:
         STORE.save(decision)
         if decision.status != PENDING:
             TELEMETRY.record_resolution(decision)
+            slack.notify_resolved(decision)
 
 
 live_ops.add_run_listener(_on_run)
@@ -233,6 +244,7 @@ def _refresh(decision: Decision) -> Decision:
         decision.decided_at = datetime.now(timezone.utc).isoformat()
         STORE.save(decision)
         TELEMETRY.record_resolution(decision)
+        slack.notify_resolved(decision)
     return decision
 
 
@@ -248,18 +260,28 @@ def check(body: GuardCheckRequest, request: Request, key: ApiKey = Depends(requi
     started_ns = time.time_ns()
     policy = get_tenant_policy(key.tenant_id)
     regions = list(policy.allowed_regions)
-    payload = SensitiveDataScrubber.scrub_text(body.payload)
+    payload = _audit(policy, body.payload)
     resource = body.resource.strip() or f"agent://{body.agent_id}"
-    scrubbed_resource = SensitiveDataScrubber.scrub_text(resource)[:200]
+    scrubbed_resource = _audit(policy, resource)[:200]
+    # Personal data is looked for in the raw values, before anything is masked.
+    pii_outcome = pii.check(
+        policy.pii,
+        body.action,
+        [body.payload, body.resource, *pii.flatten(body.args)],
+        config_error=policy.pii_error,
+    )
 
     # Argument rules run on the raw arguments (amounts must not be scrubbed away) and
     # before anything else, so a deny never reaches the pipeline.
+    checked_args = args_from_request(body.args, body.payload)
     rule_outcome = evaluate(
         policy.arg_rules,
         body.action,
-        args_from_request(body.args, body.payload),
+        checked_args,
         config_error=policy.arg_rules_error,
     )
+    # What shadow rules and a shadow PII setting would have done. Recorded, never enforced.
+    shadow_tags = [*rule_outcome.shadow_violations(), *pii_outcome.shadow_violations()]
     if rule_outcome.deny:
         decision = Decision(
             decision_id=f"ar-{uuid.uuid4().hex}",
@@ -276,7 +298,28 @@ def check(body: GuardCheckRequest, request: Request, key: ApiKey = Depends(requi
             trace_id=uuid.uuid4().hex,
             decided_at=datetime.now(timezone.utc).isoformat(),
             blocked_by="arg_rule",
-            violations=rule_outcome.violations(),
+            violations=[*rule_outcome.violations(), *shadow_tags],
+        )
+        STORE.add(decision)
+        return decision.public()
+
+    if pii_outcome.deny:
+        decision = Decision(
+            decision_id=f"pii-{uuid.uuid4().hex}",
+            tenant_id=key.tenant_id,
+            key_label=key.label,
+            agent_id=body.agent_id,
+            source=body.source,
+            action=body.action,
+            resource=scrubbed_resource,
+            payload=payload,
+            redacted=payload != body.payload,
+            status=DENY,
+            reason=pii_outcome.reason(),
+            trace_id=uuid.uuid4().hex,
+            decided_at=datetime.now(timezone.utc).isoformat(),
+            blocked_by="pii",
+            violations=[*pii_outcome.violations(), *shadow_tags],
         )
         STORE.add(decision)
         return decision.public()
@@ -312,6 +355,7 @@ def check(body: GuardCheckRequest, request: Request, key: ApiKey = Depends(requi
             trace_id=uuid.uuid4().hex,
             decided_at=now,
             blocked_by="decision_model",
+            violations=list(shadow_tags),
         )
         STORE.add(decision)
         out = decision.public()
@@ -330,6 +374,7 @@ def check(body: GuardCheckRequest, request: Request, key: ApiKey = Depends(requi
         estimated_tokens=body.estimated_tokens,
         require_approval=body.risk == "high"
         or rule_outcome.require_approval
+        or pii_outcome.require_approval
         or (dm_advice.force_approval if dm_advice is not None else False),
     )
     resp = live_ops.run_pipeline(req, _runtime(key.tenant_id))
@@ -346,14 +391,24 @@ def check(body: GuardCheckRequest, request: Request, key: ApiKey = Depends(requi
         status=PENDING,
         reason="",
         trace_id=resp.trace_id,
+        args_sha256=grants.args_digest(checked_args),
     )
     _apply_run(decision, resp)
     if rule_outcome.require_approval:
         decision.violations = [*decision.violations, *rule_outcome.violations()]
         if decision.status == PENDING:
             decision.reason = f"{decision.reason} {rule_outcome.reason()}".strip()
+    if pii_outcome.found:
+        # Recorded on every decision that carried personal data, so the audit log shows it.
+        decision.violations = [*decision.violations, *pii_outcome.violations()]
+        if pii_outcome.require_approval and decision.status == PENDING:
+            decision.reason = f"{decision.reason} {pii_outcome.reason()}".strip()
+    if shadow_tags:
+        decision.violations = [*decision.violations, *shadow_tags]
     STORE.add(decision)
     TELEMETRY.record_check(decision, resp, started_ns=started_ns, headers=request.headers)
+    if decision.status == PENDING:
+        slack.notify_pending(decision)
     out = decision.public()
     if dm_advice is not None:
         out["decision_model"] = dm_advice.payload
@@ -366,7 +421,8 @@ def check(body: GuardCheckRequest, request: Request, key: ApiKey = Depends(requi
 def record_blocked(
     body: GuardBlockedRequest, request: Request, key: ApiKey = Depends(require_api_key)
 ) -> dict[str, Any]:
-    payload = SensitiveDataScrubber.scrub_text(body.payload)
+    policy = get_tenant_policy(key.tenant_id)
+    payload = _audit(policy, body.payload)
     now = datetime.now(timezone.utc).isoformat()
     decision = Decision(
         decision_id=f"blk-{uuid.uuid4().hex}",
@@ -375,11 +431,11 @@ def record_blocked(
         agent_id=body.agent_id,
         source=body.source,
         action=body.action,
-        resource=SensitiveDataScrubber.scrub_text(body.resource.strip() or f"agent://{body.agent_id}")[:200],
+        resource=_audit(policy, body.resource.strip() or f"agent://{body.agent_id}")[:200],
         payload=payload,
         redacted=payload != body.payload,
         status=DENY,
-        reason=SensitiveDataScrubber.scrub_text(body.reason)[:500],
+        reason=_audit(policy, body.reason)[:500],
         trace_id=uuid.uuid4().hex,
         decided_at=now,
         blocked_by=body.blocked_by,
@@ -402,8 +458,8 @@ def list_decisions(
     return {"decisions": [_refresh(d).public() for d in STORE.recent(key.tenant_id, limit)]}
 
 
-def _clip(text: str, limit: int = MAX_RESULT_TEXT) -> str:
-    text = SensitiveDataScrubber.scrub_text(text or "")
+def _clip(text: str, limit: int = MAX_RESULT_TEXT, policy: Any = None) -> str:
+    text = _audit(policy, text) if policy is not None else SensitiveDataScrubber.scrub_text(text or "")
     return text if len(text) <= limit else text[:limit] + "...[truncated]"
 
 
@@ -417,10 +473,11 @@ def report_result(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Only allowed actions can report a result (this decision is '{decision.status}').",
         )
+    policy = get_tenant_policy(key.tenant_id)
     result = {
         "status": body.status,
-        "output": _clip(body.output),
-        "error": _clip(body.error, 2000),
+        "output": _clip(body.output, policy=policy),
+        "error": _clip(body.error, 2000, policy=policy),
         "duration_ms": body.duration_ms,
         "reported_at": datetime.now(timezone.utc).isoformat(),
     }
@@ -429,6 +486,106 @@ def report_result(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="A result was already reported.")
     TELEMETRY.record_result(decision, result)
     return decision.public()
+
+
+class GrantRequest(BaseModel):
+    audience: str = Field(min_length=1, max_length=128, pattern=grants.AUDIENCE_PATTERN)
+    ttl_seconds: int = Field(default=grants.DEFAULT_TTL, ge=grants.MIN_TTL, le=grants.MAX_TTL)
+
+
+@router.post("/decisions/{decision_id}/grant", summary="Get a short-lived signed grant for an allowed action")
+def issue_grant(decision_id: str, body: GrantRequest, key: ApiKey = Depends(require_api_key)) -> dict[str, Any]:
+    """The receiving service checks the grant (signature, audience, action, arguments) and redeems it.
+
+    Several grants may be issued for one decision (retries), but only one can be redeemed.
+    """
+    decision = _refresh(_own(decision_id, key))
+    if decision.status != ALLOW:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Only allowed actions get a grant (this decision is '{decision.status}').",
+        )
+    decided = decision.decided_at or decision.created_at
+    try:
+        age = (datetime.now(timezone.utc) - datetime.fromisoformat(decided.replace("Z", "+00:00"))).total_seconds()
+    except (AttributeError, ValueError):
+        age = float("inf")
+    if age > grants.max_decision_age():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This decision is too old for a grant. Ask the guard again.",
+        )
+    issued, used = grants.GRANTS.stats(key.tenant_id, decision.decision_id)
+    if used:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This decision was already used.")
+    if issued >= grants.MAX_GRANTS_PER_DECISION:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many grants for this decision. Ask the guard again.",
+        )
+    try:
+        token, claims = grants.issue(decision, body.audience, body.ttl_seconds)
+    except grants.GrantError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    grants.GRANTS.add(
+        grants.GrantRecord(
+            jti=claims["jti"],
+            tenant_id=decision.tenant_id,
+            decision_id=decision.decision_id,
+            agent_id=decision.agent_id,
+            action=decision.action,
+            audience=body.audience,
+            args_sha256=claims.get("args"),
+            issued_at=datetime.fromtimestamp(claims["iat"], timezone.utc),
+            expires_at=datetime.fromtimestamp(claims["exp"], timezone.utc),
+        )
+    )
+    return {
+        "grant": token,
+        "jti": claims["jti"],
+        "audience": body.audience,
+        "decision_id": decision.decision_id,
+        "action": decision.action,
+        "args_sha256": claims.get("args"),
+        "expires_at": datetime.fromtimestamp(claims["exp"], timezone.utc).isoformat(),
+    }
+
+
+grants_router = APIRouter(tags=["Grants"])
+
+
+class ConsumeGrantRequest(BaseModel):
+    grant: str = Field(min_length=20, max_length=8000)
+    audience: str = Field(min_length=1, max_length=128, pattern=grants.AUDIENCE_PATTERN)
+
+
+@grants_router.post("/api/v1/grants/consume", summary="Redeem an action grant (single use)")
+def consume_grant(body: ConsumeGrantRequest) -> dict[str, Any]:
+    """Called by the service that receives the grant. Needs no API key: the grant is the credential.
+
+    Verifies the grant like an offline check would, then marks it used. 409 if it, or another
+    grant for the same decision, was already redeemed.
+    """
+    try:
+        claims = grants.verify(body.grant, body.audience)
+    except grants.GrantError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    outcome = grants.GRANTS.consume(str(claims.get("tid") or ""), str(claims["jti"]))
+    if outcome == "ok":
+        return {"consumed": True, "claims": claims}
+    detail = {
+        "used": "This grant was already used.",
+        "decision_used": "This decision was already used with another grant.",
+        "expired": "Grant expired.",
+        "unknown": "Grant not recognised.",
+    }[outcome]
+    code = status.HTTP_401_UNAUTHORIZED if outcome in ("expired", "unknown") else status.HTTP_409_CONFLICT
+    raise HTTPException(status_code=code, detail=detail)
+
+
+@grants_router.get("/.well-known/jwks.json", summary="Public keys that sign action grants")
+def grant_jwks() -> dict[str, Any]:
+    return grants.jwks()
 
 
 # ----------------------------------------------------------------------
@@ -626,6 +783,9 @@ def console_get_policy(request: Request) -> dict[str, Any]:
             "allowed_regions": list(d.allowed_regions),
             "arg_rules": [r.to_dict() for r in d.arg_rules],
             "arg_rules_error": d.arg_rules_error,
+            "pii": d.pii.to_dict(),
+            "pii_error": d.pii_error,
+            "pii_kinds": dict(pii.KIND_LABELS),
         }
     return _policy_out(tenant_id, get_tenant_policy(tenant_id))
 
@@ -639,6 +799,9 @@ def _policy_out(tenant_id: str, policy: Any) -> dict[str, Any]:
         "allowed_regions": list(policy.allowed_regions),
         "arg_rules": [r.to_dict() for r in policy.arg_rules],
         "arg_rules_error": policy.arg_rules_error,
+        "pii": policy.pii.to_dict(),
+        "pii_error": policy.pii_error,
+        "pii_kinds": dict(pii.KIND_LABELS),
     }
 
 
@@ -648,6 +811,21 @@ class ConsolePolicyUpdate(BaseModel):
     allowed_regions: list[str] = Field(default_factory=lambda: ["us-east-1", "eu-central-1"])
     # Omit to keep the stored rules (older console pages do not send this field).
     arg_rules: Optional[list[dict[str, Any]]] = None
+    # {"mode", "kinds", "allow_actions"}; omit to keep the stored PII policy.
+    pii: Optional[dict[str, Any]] = None
+
+
+class ConsolePiiTest(BaseModel):
+    action: str = Field(min_length=1, max_length=120, pattern=_ACTION_RE)
+    text: str = Field(default="", max_length=MAX_PAYLOAD)
+    args: dict[str, Any] = Field(default_factory=dict)
+    # PII policy to try; omit to test the tenant's saved one.
+    pii: Optional[dict[str, Any]] = None
+
+    @field_validator("args")
+    @classmethod
+    def _args_size(cls, value: dict[str, Any]) -> dict[str, Any]:
+        return check_args_size(value) or {}
 
 
 class ConsoleArgRuleTest(BaseModel):
@@ -673,10 +851,45 @@ def console_put_policy(body: ConsolePolicyUpdate, request: Request) -> dict[str,
             allowed_regions=body.allowed_regions,
             updated_by=username,
             arg_rules=body.arg_rules,
+            pii=body.pii,
         )
-    except ArgRuleError as exc:
+    except (ArgRuleError, pii.PiiPolicyError) as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     return _policy_out(tenant_id, policy)
+
+
+@console_router.post("/policy/pii/test", summary="Try the PII policy against sample text")
+def console_test_pii(body: ConsolePiiTest, request: Request) -> dict[str, Any]:
+    """Dry run: what the guard would find and do. Saves and records nothing.
+
+    The response holds only the masked text, never the personal data itself.
+    """
+    _, tenant_id = _require_console_admin(request)
+    if body.pii is not None:
+        try:
+            policy, error = pii.parse_policy(body.pii), None
+        except pii.PiiPolicyError as exc:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    else:
+        saved = get_tenant_policy(tenant_id)
+        policy, error = saved.pii, saved.pii_error
+    texts = [body.text, *pii.flatten(body.args)]
+    outcome = pii.check(policy, body.action, texts, config_error=error)
+    effect = {
+        "none": "allow",
+        "redact": "allow_and_mask",
+        "require_approval": "require_approval",
+        "deny": "deny",
+    }[outcome.effect]
+    if policy.mode == "off":
+        effect = "off"
+    return {
+        "effect": effect,
+        "shadow": outcome.shadow_violations(),
+        "found": outcome.found,
+        "reason": outcome.reason() if policy.mode != "off" else "PII checks are off.",
+        "masked_text": pii.audit_text(policy, SensitiveDataScrubber.scrub_text(body.text)),
+    }
 
 
 @console_router.post("/policy/arg-rules/test", summary="Try argument rules against sample arguments")
@@ -695,10 +908,72 @@ def console_test_arg_rules(body: ConsoleArgRuleTest, request: Request) -> dict[s
         rules, error = policy.arg_rules, policy.arg_rules_error
     outcome = evaluate(rules, body.action, body.args, config_error=error)
     effect = "deny" if outcome.deny else "require_approval" if outcome.require_approval else "no_rule_matched"
+    if effect == "no_rule_matched":
+        reason = outcome.shadow_reason() or "No argument rule matched."
+    else:
+        reason = f"{outcome.reason()} {outcome.shadow_reason()}".strip()
     return {
         "effect": effect,
-        "reason": outcome.reason() if effect != "no_rule_matched" else "No argument rule matched.",
+        "reason": reason,
         "matched": outcome.violations(),
+        "shadow": outcome.shadow_violations(),
+    }
+
+
+@console_router.get("/shadow", summary="What shadow rules would have done")
+def console_shadow_report(
+    request: Request, days: int = Query(default=7, ge=1, le=90)
+) -> dict[str, Any]:
+    """Per shadow rule: how often it fired, and how many outcomes it would have changed.
+
+    "Would change" counts decisions that were allowed but the rule would have denied or held.
+    """
+    from datetime import timedelta
+
+    from app.guard.store import SHADOW_PREFIX, SHADOW_SCAN_LIMIT
+
+    _, tenant_id = _require_console_admin(request)
+    since = datetime.now(timezone.utc) - timedelta(days=days)
+    try:
+        total, decisions = STORE.shadow_window(tenant_id, since)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    rules: dict[str, dict[str, Any]] = {}
+    for d in decisions:
+        for tag in d.violations:
+            if not tag.startswith(SHADOW_PREFIX):
+                continue
+            _, would, source = tag.split(":", 2)
+            row = rules.setdefault(
+                source,
+                {
+                    "rule": source,
+                    "would": would,
+                    "fired": 0,
+                    "would_change": 0,
+                    "actions": {},
+                    "last_seen": d.created_at,
+                    "examples": [],
+                },
+            )
+            row["fired"] += 1
+            if d.status == ALLOW or (would == "deny" and d.status == PENDING):
+                row["would_change"] += 1
+            row["actions"][d.action] = row["actions"].get(d.action, 0) + 1
+            if len(row["examples"]) < 5:
+                row["examples"].append(
+                    {"decision_id": d.decision_id, "action": d.action, "status": d.status, "created_at": d.created_at}
+                )
+    out = sorted(rules.values(), key=lambda r: (-r["fired"], r["rule"]))
+    for row in out:
+        row["actions"] = dict(sorted(row["actions"].items(), key=lambda kv: -kv[1])[:10])
+    return {
+        "tenant_id": tenant_id,
+        "days": days,
+        "decisions": total,
+        "shadowed_decisions": len(decisions),
+        "truncated": len(decisions) >= SHADOW_SCAN_LIMIT,
+        "rules": out,
     }
 
 

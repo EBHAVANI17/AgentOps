@@ -20,6 +20,8 @@ Fields
   effect      "deny" or "require_approval" (deny wins when both match)
   on_missing  "match" (default) or "skip": what to do when the field is absent.
               "match" fails closed, so an agent cannot dodge a rule by leaving the field out.
+  shadow      true to only record what the rule would do ("shadow:deny:arg_rule:<name>")
+              without enforcing it; try a rule on real traffic before switching it on.
   reason      optional text shown to the agent and reviewers
 
 A value that cannot be compared (text where a number is expected) counts as a match, for the
@@ -72,6 +74,8 @@ class ArgRule:
     effect: str
     on_missing: str = "match"
     reason: str = ""
+    # Shadow rules are evaluated and recorded ("shadow:deny:arg_rule:<name>") but never enforced.
+    shadow: bool = False
 
     def applies_to(self, action: str) -> bool:
         if self.action in ("*", ""):
@@ -84,6 +88,8 @@ class ArgRule:
         data = asdict(self)
         if not data["reason"]:
             data.pop("reason")
+        if not data["shadow"]:
+            data.pop("shadow")
         return data
 
 
@@ -91,6 +97,7 @@ class ArgRule:
 class ArgRuleOutcome:
     denied_by: list[ArgRule] = field(default_factory=list)
     approval_by: list[ArgRule] = field(default_factory=list)
+    shadow_hits: list[ArgRule] = field(default_factory=list)
     error: Optional[str] = None  # rules could not be loaded: caller must fail closed
 
     @property
@@ -115,6 +122,20 @@ class ArgRuleOutcome:
             return ["arg_rule:config_error"]
         return [f"arg_rule:{r.name}" for r in (*self.denied_by, *self.approval_by)]
 
+    def shadow_violations(self) -> list[str]:
+        """What shadow rules would have done: shadow:deny:arg_rule:<name> / shadow:approval:..."""
+        return [
+            f"shadow:{'deny' if r.effect == 'deny' else 'approval'}:arg_rule:{r.name}"
+            for r in self.shadow_hits
+        ]
+
+    def shadow_reason(self) -> str:
+        parts = [
+            f"{r.name} would {'deny' if r.effect == 'deny' else 'require approval'}"
+            for r in self.shadow_hits
+        ]
+        return f"Shadow rule {'; '.join(parts)} (not enforced)." if parts else ""
+
 
 # ---------------------------------------------------------------------------
 # Validation
@@ -131,7 +152,7 @@ def parse_rule(raw: Any, index: int = 0) -> ArgRule:
     where = f"rule {index + 1}"
     if not isinstance(raw, dict):
         raise ArgRuleError(f"{where}: must be an object.")
-    unknown = set(raw) - {"name", "action", "field", "op", "value", "effect", "on_missing", "reason"}
+    unknown = set(raw) - {"name", "action", "field", "op", "value", "effect", "on_missing", "reason", "shadow"}
     if unknown:
         raise ArgRuleError(f"{where}: unknown keys {sorted(unknown)}.")
     name = str(raw.get("name", "")).strip()
@@ -171,7 +192,10 @@ def parse_rule(raw: Any, index: int = 0) -> ArgRule:
     reason = str(raw.get("reason", "") or "").strip()
     if len(reason) > 300:
         raise ArgRuleError(f"{where}: reason is longer than 300 characters.")
-    return ArgRule(name, action, field_path, op, value, effect, on_missing, reason)
+    shadow = raw.get("shadow", False)
+    if not isinstance(shadow, bool):
+        raise ArgRuleError(f"{where}: shadow must be true or false.")
+    return ArgRule(name, action, field_path, op, value, effect, on_missing, reason, shadow)
 
 
 def parse_rules(raw: Any) -> tuple[ArgRule, ...]:
@@ -350,6 +374,10 @@ def evaluate(
             hit = rule.on_missing == "match"
         else:
             hit = _matches(rule, actual)
-        if hit:
+        if not hit:
+            continue
+        if rule.shadow:
+            outcome.shadow_hits.append(rule)
+        else:
             (outcome.denied_by if rule.effect == "deny" else outcome.approval_by).append(rule)
     return outcome

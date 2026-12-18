@@ -1288,6 +1288,21 @@ def sign_approval(approval_id: str, body: ApprovalSignRequest, request: Request)
         body = body.model_copy(update={"approver_id": operator})
     elif not body.approver_id:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="approver_id is required.")
+    return sign_pending(approval_id, body.approver_id, body.signature, tenant_id=current_tenant_id(request))
+
+
+def sign_pending(
+    approval_id: str,
+    approver_id: str,
+    signature: str = "sig-verified-rsa-pss",
+    *,
+    tenant_id: Optional[str] = None,
+) -> LiveRunResponse:
+    """Add one reviewer's signature; resume the run once the quorum is reached.
+
+    Shared by the console endpoint and chat integrations (Slack). `tenant_id`, when
+    given, must match the paused run's tenant.
+    """
     expired = set(_purge_expired_pending())
     with _PENDING_LOCK:
         pending = _PENDING_RUNS.get(approval_id)
@@ -1295,9 +1310,13 @@ def sign_approval(approval_id: str, body: ApprovalSignRequest, request: Request)
         pending = _hydrate_pending_from_db(approval_id)
     if pending is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Pending approval run not found or expired.")
+    # A reviewer may only act on their own tenant's approvals. Answer 404, not 403,
+    # so approval ids from other tenants can't be confirmed to exist.
+    if tenant_id is not None and pending["req"].tenant_id != tenant_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Pending approval run not found or expired.")
 
     # Separation of duties: the agent that requested the action cannot approve it.
-    if body.approver_id.strip().casefold() == pending["req"].agent_id.strip().casefold():
+    if approver_id.strip().casefold() == pending["req"].agent_id.strip().casefold():
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="The requesting agent cannot sign its own approval.",
@@ -1309,14 +1328,14 @@ def sign_approval(approval_id: str, body: ApprovalSignRequest, request: Request)
     try:
         if durable is not None:
             row = durable.add_signature(
-                pending["req"].tenant_id, approval_id, body.approver_id, body.signature
+                pending["req"].tenant_id, approval_id, approver_id, signature
             )
             updated = hydrate_quorum_service(_APPROVAL_SERVICE, row)
         else:
             updated = _APPROVAL_SERVICE.submit_signature(
                 approval_id=UUID(approval_id),
-                approver_id=body.approver_id,
-                signature=body.signature,
+                approver_id=approver_id,
+                signature=signature,
             )
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Pending approval run not found.") from exc
@@ -1516,12 +1535,27 @@ def reject_approval(approval_id: str, body: ApprovalRejectRequest, request: Requ
         approver = body.approver_id.strip()
     else:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="approver_id is required.")
+    return reject_pending(approval_id, approver, body.reason, tenant_id=current_tenant_id(request))
+
+
+def reject_pending(
+    approval_id: str,
+    approver: str,
+    reason: str = "",
+    *,
+    tenant_id: Optional[str] = None,
+) -> LiveRunResponse:
+    """One reviewer's rejection ends the request. Shared by the console and chat integrations."""
     expired = set(_purge_expired_pending())
     with _PENDING_LOCK:
         pending = _PENDING_RUNS.get(approval_id)
     if pending is None and approval_id not in expired:
         pending = _hydrate_pending_from_db(approval_id)
     if pending is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Pending approval run not found or expired.")
+    # A reviewer may only act on their own tenant's approvals. Answer 404, not 403,
+    # so approval ids from other tenants can't be confirmed to exist.
+    if tenant_id is not None and pending["req"].tenant_id != tenant_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Pending approval run not found or expired.")
     from app.approvals.durable import get_pending_store, hydrate_quorum_service
 
@@ -1544,7 +1578,7 @@ def reject_approval(approval_id: str, body: ApprovalRejectRequest, request: Requ
         except Exception:  # noqa: BLE001
             _log.exception("failed to clear durable rejected approval %s", approval_id)
 
-    reason = SensitiveDataScrubber.scrub_text(body.reason.strip()) or "No reason given."
+    reason = SensitiveDataScrubber.scrub_text(reason.strip()) or "No reason given."
     req: LiveRunRequest = pending["req"]
     ctx: CorrelationContext = pending["ctx"]
     audit_sink: InMemoryAuditSink = pending["audit_sink"]

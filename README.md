@@ -25,7 +25,7 @@ outbox to background workers.
 | `sdk-ts/` | TypeScript/JavaScript SDK (`Guard`, `governTools` for the Vercel AI SDK, Mastra, LangChain.js and the OpenAI Agents SDK). See [sdk-ts/README.md](sdk-ts/README.md) |
 | `examples/` | Quickstart, LangChain, OpenAI Agents SDK, CrewAI, Claude Agent SDK, Claude Code settings, and MCP client configs (local and remote) |
 | `Dockerfile`, `compose.yaml` | Server image; `docker compose --profile app up` runs it with Postgres |
-| `migrations/` | Alembic migrations (head: `e2e5017`) |
+| `migrations/` | Alembic migrations (head: `e2e5019`) |
 | `scripts/` | DB role bootstrap, worker runner, offline E2E demo |
 | `tests/` | Unit, security, E2E and DB test suites (see below) |
 | `docs/` | Architecture, audit and evidence records (historical; read-only) |
@@ -207,9 +207,60 @@ $500 need approval" or "never touch prod" can be written once on the server:
   `AGENTOPS_GUARD_ARG_RULES` for that tenant. Needs migration `e2e5017`.
 - Matched rules are recorded on the decision (`violations: ["arg_rule:<name>"]`) and in the reason
   reviewers see.
+- **Shadow mode:** add `"shadow": true` to a rule to try it on real traffic first. It is evaluated
+  and recorded (`"shadow": ["shadow:deny:arg_rule:<name>"]` on the decision) but never enforced.
 - Rules judge the arguments the client reports. Through the MCP gateway those are the real tool
   arguments; with hand-written SDK calls they are what the code passes. Pair rules with
   credentials that only the governed path holds.
+
+#### Shadow mode
+
+Turn a new rule on in shadow first, see what it would have done to a week of real traffic, then
+enforce it. Shadow argument rules (`"shadow": true`) and a shadow PII setting (`"shadow": true` with
+`approval` or `block`, or the console's "Shadow only" box) record what they would have done and
+change nothing:
+
+- Each decision lists the hits under `shadow`, e.g. `["shadow:approval:arg_rule:refund-over-500",
+  "shadow:deny:pii:email"]`. They are kept apart from `violations`, because nothing enforced them.
+- The console's **Shadow mode report** (Settings), or `GET /api/v1/guard/console/shadow?days=7`,
+  shows each shadow rule: how often it fired, which actions it hit, and **would change**, the
+  number of decisions that went through but would have been blocked or held. It looks at the
+  newest 5,000 shadowed decisions in the window.
+- The dry-run endpoints report shadow hits too. Settings that can't be read still fail closed;
+  shadow never turns a broken configuration into an allow.
+
+#### Personal data (PII)
+
+Every `/guard/check` is scanned for personal data in the payload, the resource and the
+structured arguments. What happens next is the tenant's choice:
+
+| Mode | Action | Audit log |
+| --- | --- | --- |
+| `redact` (default) | allowed | personal data masked as `[PII:email]` etc. |
+| `approval` | sent to the approval inbox (and Slack) | masked |
+| `block` | denied before the pipeline runs (`blocked_by: "pii"`) | masked |
+| `off` | unchanged (only the secret scrubber runs, as before) | not masked |
+
+- Detected: email addresses, phone numbers, payment card numbers, US SSNs, Aadhaar numbers,
+  PANs, IBANs and UK national insurance numbers. Numbers only count when their checksum is valid
+  (Luhn plus a card issuer prefix, Verhoeff for Aadhaar, mod 97 for IBAN), and a bare 10-digit
+  Indian mobile number only counts next to a word such as "phone" or "mobile" (a JSON key counts),
+  so order ids and timestamps are not flagged. Names and postal addresses are **not** detected.
+- `allow_actions` lists action prefixes or globs that are expected to carry personal data
+  (`crm:update_contact`). They are never held or blocked for it, but the audit copy is still
+  masked. `kinds` limits which kinds are looked for.
+- Found kinds are recorded on the decision as `violations: ["pii:email", ...]`, also when the
+  action was allowed, and the reason says how many distinct values were found. The raw values
+  are never stored or returned: decisions, reported results (`/result`), client blocks
+  (`/blocked`) and Slack messages all carry the masked text.
+- Tenants set this in the console (Settings, "Tenant Guard Policy", and "Test personal-data
+  check" for a dry run), or with `PUT /api/v1/guard/console/policy` (`"pii": {"mode", "kinds",
+  "allow_actions"}`) and `POST /api/v1/guard/console/policy/pii/test`. Needs migration `e2e5018`.
+  The default for tenants that have not set one comes from `AGENTOPS_GUARD_PII_MODE`,
+  `AGENTOPS_GUARD_PII_KINDS` and `AGENTOPS_GUARD_PII_ALLOW_ACTIONS`. An invalid setting denies
+  actions that carry personal data (fail closed); actions without any keep working.
+- Shadow: `"shadow": true` (or `AGENTOPS_GUARD_PII_SHADOW=true`) with `approval` or `block` only
+  records what would have happened (see "Shadow mode"); the action is allowed and masked.
 
 Both MCP gateways also defend against malicious MCP servers. They hide tools whose descriptions
 carry hidden instructions (tool poisoning) and quarantine tools whose definition changed after
@@ -248,6 +299,80 @@ never exported.
 
 To try it locally: `docker compose --profile otel up -d jaeger`, set `OTEL_METRICS_EXPORTER=none`
 (Jaeger stores traces only), restart the server and open http://127.0.0.1:16686.
+
+### Action grants: make the guard impossible to skip
+
+On its own the guard is cooperative: an agent holding a real API key could call the refund API
+directly. Action grants close that gap. The service that does the work accepts a call only with
+a grant that AgentOps signed for exactly that action, and the real credentials stay with that
+service, never with the agent.
+
+1. The agent is allowed (directly or after approval) and asks for a grant:
+   `POST /api/v1/guard/decisions/{id}/grant {"audience": "refund-service"}`. The grant is an
+   Ed25519-signed JWT (`typ: agentops-grant+jwt`) that expires within 5 minutes (default 60 s).
+   It names the agent (`sub`), tenant (`tid`), action (`act`), decision (`did`), reviewers
+   (`apv`) and the SHA-256 of the RFC 8785 canonical arguments (`args`).
+2. The agent passes it on. Python: `@guard.protect(..., grant_audience="refund-service")` and
+   `current_grant()` inside the function. TypeScript:
+   `guard.run(action, { payload, grantAudience: "refund-service" }, ({ grant }) => ...)`.
+3. The service verifies it with the public keys at `GET /.well-known/jwks.json` (cached) and
+   redeems it with `POST /api/v1/grants/consume`. Python: `GrantVerifier(url,
+   audience=...).verify(grant, action=..., args=...)`. TypeScript: the same `GrantVerifier`.
+   It refuses a missing, forged, expired or replayed grant, a grant for another service or
+   action, and arguments that differ from what was approved (approve $100, send $9,000: refused).
+
+- **Single use:** several grants can be issued for one decision (retries, at most 5), but only
+  one can be redeemed; Postgres enforces this with a unique index. Grants are only issued for
+  allowed decisions up to 15 minutes old (`AGENTOPS_GRANT_MAX_DECISION_AGE`).
+- **Setup:** `python scripts/generate_grant_key.py` prints `AGENTOPS_GRANT_SIGNING_KEY=...`; put
+  it in Render's Environment as a secret. Without it, grant requests answer 503 and nothing else
+  changes. Rotation: set the new key and put the old public key (printed second) in
+  `AGENTOPS_GRANT_PREVIOUS_KEYS` until old grants have expired. Set `AGENTOPS_PUBLIC_URL` to make
+  it the issuer (`iss`); otherwise the issuer is `agentops`. Needs migration `e2e5019`.
+- **Limits:** grants protect services that check them; anything that still accepts the old shared
+  credential can still be called around AgentOps. Offline verification (`consume=False`) allows
+  replays while the grant is valid. Argument binding needs the service to rebuild the same
+  argument object the agent sent to the guard.
+
+### Slack approvals
+
+Risky actions can be approved or rejected straight from Slack. Each pending decision is posted
+to a channel with the agent, action, resource, the reason it needs approval and the scrubbed
+payload, plus **Approve** and **Reject** buttons. The message updates as people sign, and again
+when the decision is approved, rejected or expires. It is the same approval as in the console:
+two *different* reviewers are still needed (approving in the console and then in Slack counts
+once), the requesting agent can't approve itself, and one rejection ends it.
+
+Setup:
+
+1. Create a Slack app at api.slack.com/apps. Under **OAuth & Permissions** add the bot scope
+   `chat:write`, install it to the workspace and copy the **Bot User OAuth Token** (`xoxb-...`).
+2. Under **Interactivity & Shortcuts** turn interactivity on and set the Request URL to
+   `https://<your-host>/api/v1/integrations/slack/interactions`. Copy the **Signing Secret** from
+   **Basic Information**.
+3. Invite the bot to the channel (`/invite @your-app`) and copy the channel ID.
+4. Find each reviewer's Slack member ID (profile, then the menu, then "Copy member ID").
+5. Set:
+
+```
+AGENTOPS_SLACK_BOT_TOKEN=xoxb-...
+AGENTOPS_SLACK_SIGNING_SECRET=...
+AGENTOPS_SLACK_CHANNELS=tenant-acme=C0123,*=C0999   # or just C0123 for every tenant
+AGENTOPS_SLACK_REVIEWERS=U0AAA=alice@tenant-acme,U0BBB=bob@tenant-acme
+AGENTOPS_PUBLIC_URL=https://<your-host>              # optional "Open in console" button
+```
+
+- A click counts only with a valid Slack signature (checked against the signing secret, at most
+  5 minutes old) and from a member ID listed in `AGENTOPS_SLACK_REVIEWERS`. Anyone else in the
+  channel gets a private "not a reviewer" note and nothing changes.
+- Each member ID signs as the reviewer name after `=`, so use the same name as their console
+  account. Names are matched case-insensitively.
+- A reviewer acts only for the tenant after `@`. `@*` (every tenant) must be written explicitly.
+- Without the signing secret or reviewers, messages are posted without buttons (notification only).
+- Slack being slow or down never delays or changes a guard decision.
+- Message updates are tracked in memory, so after a restart an older message may keep its
+  buttons. Clicking one on a decision that is already settled changes nothing and replies privately
+  that the approval is no longer pending.
 
 ### Error tracking: Sentry
 

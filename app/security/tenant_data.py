@@ -19,6 +19,7 @@ _WIPE_TABLES = (
     "live_run_history",
     "tenant_quota_buckets",
     "pending_approvals",
+    "guard_grants",
     "guard_decisions",
     "tenant_guard_policies",
     "agent_api_keys",

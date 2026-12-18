@@ -24,6 +24,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from app.evals.router import router as evals_router
 from app.decision_models.router import router as decision_models_router
 from app.guard.router import console_router as guard_console_router
+from app.guard.router import grants_router
 from app.guard.router import router as guard_router
 from app.live_ops import live_dashboard_enabled
 from app.observability.event_relay import active_relay, start_event_relay, stop_event_relay
@@ -42,6 +43,7 @@ from app.security.dependencies import (
 from app.security.identity import AgentIdentity
 
 from app.observability.error_tracking import init_error_tracking
+from app.integrations.slack import router as slack_router
 
 logger = logging.getLogger("agentops.runtime")
 
@@ -74,8 +76,10 @@ app.include_router(live_ops_router)
 app.include_router(evals_router)
 app.include_router(tasks_router)
 app.include_router(guard_router)
+app.include_router(grants_router)
 app.include_router(guard_console_router)
 app.include_router(decision_models_router)
+app.include_router(slack_router)
 
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"

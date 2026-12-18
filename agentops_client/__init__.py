@@ -37,6 +37,14 @@ from agentops_client.client import (
     TransportResponse,
 )
 from agentops_client.decision_models import DecisionAnswerView, DecisionModels, DecisionResult
+from agentops_client.grants import (
+    GrantAlreadyUsed,
+    GrantVerificationError,
+    GrantVerifier,
+    VerifiedGrant,
+    grant_args_digest,
+    verify_grant,
+)
 from agentops_client.guard import (
     ActionBlocked,
     ApprovalTimeout,
@@ -44,6 +52,7 @@ from agentops_client.guard import (
     GuardDecision,
     GuardError,
     GuardUnavailable,
+    current_grant,
 )
 from agentops_client.keys import (
     Ed25519KeyPair,
@@ -60,6 +69,14 @@ __version__ = "0.3.0"
 
 __all__ = [
     "__version__",
+    # action grants
+    "current_grant",
+    "GrantAlreadyUsed",
+    "GrantVerificationError",
+    "GrantVerifier",
+    "VerifiedGrant",
+    "grant_args_digest",
+    "verify_grant",
     # keys
     "Ed25519KeyPair",
     "generate_ed25519_keypair",

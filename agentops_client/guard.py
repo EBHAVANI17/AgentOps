@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import functools
 import inspect
 import json
@@ -36,6 +37,14 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator, Literal, Optional, TypeVar, Union
 
 from agentops_client.client import HttpxTransport, Transport
+
+# The action grant for the protected call that is running (see Guard.protect(grant_audience=...)).
+_CURRENT_GRANT: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("agentops_grant", default=None)
+
+
+def current_grant() -> Optional[str]:
+    """The action grant fetched for the protected function or `with guard.action(...)` block now running."""
+    return _CURRENT_GRANT.get()
 
 __all__ = [
     "Guard",
@@ -336,6 +345,25 @@ class Guard:
             raise ActionBlocked(decision)
         return decision
 
+    def grant(self, decision: Union[GuardDecision, str], audience: str, *, ttl_seconds: int = 60) -> str:
+        """A short-lived signed grant for an allowed decision, for the service named `audience`.
+
+        The receiving service verifies it (agentops_client.grants.GrantVerifier) and redeems it,
+        so it works once. Raises GuardUnavailable if AgentOps refuses or cannot be reached.
+        """
+        decision_id = decision if isinstance(decision, str) else decision.decision_id
+        if not decision_id:
+            raise GuardUnavailable("This decision has no id (AgentOps was unreachable), so it has no grant.")
+        body = self._call(
+            "POST",
+            f"/api/v1/guard/decisions/{decision_id}/grant",
+            {"audience": audience, "ttl_seconds": ttl_seconds},
+        )
+        token = body.get("grant")
+        if not isinstance(token, str) or not token:
+            raise GuardUnavailable("AgentOps sent no grant.", body=body)
+        return token
+
     def report(
         self,
         decision: GuardDecision,
@@ -402,9 +430,14 @@ class Guard:
         *,
         risk: Risk = "normal",
         estimated_tokens: int = 500,
+        grant_audience: Optional[str] = None,
     ) -> Iterator[GuardDecision]:
-        """`with guard.action("db:migrate", "postgres://prod"):` runs the block only if allowed."""
+        """`with guard.action("db:migrate", "postgres://prod"):` runs the block only if allowed.
+
+        With `grant_audience`, a grant for that service is fetched first; read it with current_grant().
+        """
         decision = self.authorize(action, resource, payload, risk=risk, estimated_tokens=estimated_tokens)
+        token = _CURRENT_GRANT.set(self.grant(decision, grant_audience)) if grant_audience else None
         started = time.perf_counter()
         try:
             yield decision
@@ -412,6 +445,9 @@ class Guard:
             self.report(decision, ok=False, error=f"{exc.__class__.__name__}: {exc}",
                         duration_ms=(time.perf_counter() - started) * 1000)
             raise
+        finally:
+            if token is not None:
+                _CURRENT_GRANT.reset(token)
         self.report(decision, ok=True, duration_ms=(time.perf_counter() - started) * 1000)
 
     def protect(
@@ -422,12 +458,15 @@ class Guard:
         risk: Risk = "normal",
         estimated_tokens: int = 500,
         payload: Optional[Callable[..., Any]] = None,
+        grant_audience: Optional[str] = None,
     ) -> Callable[[F], F]:
         """
         Decorator. `action` defaults to "tool:<function name>". `resource` may be a format
         string using the function's arguments ("svc://{name}") or a callable taking them.
         `payload` may be a callable returning what to send instead of all arguments
-        (useful to leave out large or private values).
+        (useful to leave out large or private values). With `grant_audience`, an action grant
+        for that service is fetched once the call is allowed; the function reads it with
+        agentops_client.current_grant() and passes it on.
         """
 
         def decorate(fn: F) -> F:
@@ -447,7 +486,11 @@ class Guard:
                     decision = await asyncio.to_thread(
                         self.authorize, act, res, body, risk=risk, estimated_tokens=estimated_tokens
                     )
+                    grant = (
+                        await asyncio.to_thread(self.grant, decision, grant_audience) if grant_audience else None
+                    )
                     started = time.perf_counter()
+                    token = _CURRENT_GRANT.set(grant) if grant else None
                     try:
                         result = await fn(*args, **kwargs)
                     except BaseException as exc:
@@ -456,6 +499,9 @@ class Guard:
                             duration_ms=(time.perf_counter() - started) * 1000,
                         )
                         raise
+                    finally:
+                        if token is not None:
+                            _CURRENT_GRANT.reset(token)
                     await asyncio.to_thread(
                         self.report, decision, ok=True, output=result,
                         duration_ms=(time.perf_counter() - started) * 1000,
@@ -468,13 +514,18 @@ class Guard:
             def wrapper(*args: Any, **kwargs: Any) -> Any:
                 res, body = prepare(args, kwargs)
                 decision = self.authorize(act, res, body, risk=risk, estimated_tokens=estimated_tokens)
+                grant = self.grant(decision, grant_audience) if grant_audience else None
                 started = time.perf_counter()
+                token = _CURRENT_GRANT.set(grant) if grant else None
                 try:
                     result = fn(*args, **kwargs)
                 except BaseException as exc:
                     self.report(decision, ok=False, error=f"{exc.__class__.__name__}: {exc}",
                                 duration_ms=(time.perf_counter() - started) * 1000)
                     raise
+                finally:
+                    if token is not None:
+                        _CURRENT_GRANT.reset(token)
                 self.report(decision, ok=True, output=result, duration_ms=(time.perf_counter() - started) * 1000)
                 return result
 

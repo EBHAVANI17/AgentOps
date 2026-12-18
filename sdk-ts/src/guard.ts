@@ -107,6 +107,18 @@ export interface AuthorizeOptions extends CheckOptions {
   approvalTimeoutMs?: number;
 }
 
+export interface RunOptions extends AuthorizeOptions {
+  /** Fetch an action grant for this service once allowed; the callback receives it. */
+  grantAudience?: string;
+  grantTtlSeconds?: number;
+}
+
+export interface RunContext {
+  decision: GuardDecision;
+  /** The action grant, when grantAudience was set. Send it to the service named there. */
+  grant?: string;
+}
+
 export interface ReportOptions {
   ok: boolean;
   output?: unknown;
@@ -379,13 +391,32 @@ export class Guard {
     }
   }
 
+  /**
+   * A short-lived signed grant for an allowed decision, for the service named `audience`.
+   * That service verifies and redeems it (GrantVerifier), so it works once.
+   * Throws GuardUnavailable if AgentOps refuses or cannot be reached.
+   */
+  async grant(decision: GuardDecision | string, audience: string, options: { ttlSeconds?: number } = {}): Promise<string> {
+    const id = typeof decision === "string" ? decision : decision.decisionId;
+    if (!id) throw new GuardUnavailable("This decision has no id (AgentOps was unreachable), so it has no grant.");
+    const body = await this.#call("POST", `/api/v1/guard/decisions/${encodeURIComponent(id)}/grant`, {
+      audience,
+      ttl_seconds: options.ttlSeconds ?? 60,
+    });
+    if (typeof body.grant !== "string" || !body.grant) throw new GuardUnavailable("AgentOps sent no grant.");
+    return body.grant;
+  }
+
   // ------------------------------------------------------------------ ways to wrap code
   /** Authorize, run fn, report the outcome. Throws ActionBlocked when not allowed. */
-  async run<T>(action: string, options: AuthorizeOptions, fn: () => T | Promise<T>): Promise<T> {
+  async run<T>(action: string, options: RunOptions, fn: (ctx: RunContext) => T | Promise<T>): Promise<T> {
     const decision = await this.authorize(action, options);
+    const grant = options.grantAudience
+      ? await this.grant(decision, options.grantAudience, { ttlSeconds: options.grantTtlSeconds })
+      : undefined;
     const started = performance.now();
     try {
-      const result = await fn();
+      const result = await fn({ decision, grant });
       void this.report(decision, { ok: true, output: result, durationMs: performance.now() - started });
       return result;
     } catch (err) {

@@ -51,10 +51,25 @@ _USER_RE = re.compile(r"^[UW][A-Z0-9]{2,20}$")
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.@\-]{0,99}$")
 
 # approval_id -> (channel, ts), so the message can be updated when the decision resolves.
-# In-memory: after a restart or on another instance the message just isn't updated.
-_MESSAGES: dict[str, tuple[str, str]] = {}
-_MESSAGES_LOCK = threading.Lock()
-_MAX_MESSAGES = 2000
+# Kept in app/shared_state.py (Postgres when configured), so whichever server resolves
+# the decision can update the message, also after a restart.
+_MESSAGE_TTL_SECONDS = 86_400
+
+
+def _remember_message(approval_id: str, channel: str, ts: str) -> None:
+    from app import shared_state
+
+    shared_state.swap(f"slack-msg:{approval_id}", f"{channel}\t{ts}", _MESSAGE_TTL_SECONDS)
+
+
+def _forget_message(approval_id: str) -> Optional[tuple[str, str]]:
+    from app import shared_state
+
+    raw = shared_state.take(f"slack-msg:{approval_id}") if approval_id else None
+    if not raw or "\t" not in raw:
+        return None
+    channel, ts = raw.split("\t", 1)
+    return channel, ts
 
 
 @dataclass(frozen=True)
@@ -253,11 +268,8 @@ def _post_pending(decision: Any) -> None:
     if not channel:
         return
     data = _api("chat.postMessage", {"channel": channel, **pending_message(decision)})
-    if data and decision.approval_id:
-        with _MESSAGES_LOCK:
-            _MESSAGES[decision.approval_id] = (str(data.get("channel") or channel), str(data.get("ts")))
-            while len(_MESSAGES) > _MAX_MESSAGES:
-                _MESSAGES.pop(next(iter(_MESSAGES)))
+    if data and decision.approval_id and data.get("ts"):
+        _remember_message(decision.approval_id, str(data.get("channel") or channel), str(data.get("ts")))
 
 
 def notify_pending(decision: Any) -> None:
@@ -267,8 +279,7 @@ def notify_pending(decision: Any) -> None:
 
 
 def _update_resolved(decision: Any) -> None:
-    with _MESSAGES_LOCK:
-        where = _MESSAGES.pop(decision.approval_id or "", None)
+    where = _forget_message(decision.approval_id or "")
     if where:
         _api("chat.update", {"channel": where[0], "ts": where[1], **resolved_message(decision)})
 
@@ -339,8 +350,7 @@ def handle_action(payload: dict[str, Any]) -> tuple[Optional[dict[str, Any]], Op
         quorum = resp.required_quorum or decision.required_quorum or 2
         return progress_message(decision, list(resp.approvals_collected or []), quorum), None
     # Resolved: the run listener has already updated the decision; replace the buttons.
-    with _MESSAGES_LOCK:
-        _MESSAGES.pop(approval_id, None)
+    _forget_message(approval_id)
     return resolved_message(decision), None
 
 

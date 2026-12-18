@@ -607,7 +607,7 @@
             <input id="pol-reg" placeholder="us-east-1, eu-central-1" />
             <label for="pol-rules">Argument rules (JSON list)</label>
             <textarea id="pol-rules" style="min-height:150px" spellcheck="false" placeholder='[{"name": "refund-over-500", "action": "payments:refund", "field": "amount", "op": "gt", "value": 500, "effect": "require_approval"}]'></textarea>
-            <p class="muted" style="font-size:12.5px;margin-top:6px">Rules that look inside an action's arguments. <span class="mono">op</span>: gt, gte, lt, lte, eq, ne, in, not_in, contains, starts_with, ends_with. <span class="mono">effect</span>: deny or require_approval. If the field is missing the rule still applies, unless you add <span class="mono">"on_missing": "skip"</span>.</p>
+            <p class="muted" style="font-size:12.5px;margin-top:6px">Rules that look inside an action's arguments. <span class="mono">op</span>: gt, gte, lt, lte, eq, ne, in, not_in, contains, starts_with, ends_with. <span class="mono">effect</span>: deny or require_approval. If the field is missing the rule still applies, unless you add <span class="mono">"on_missing": "skip"</span>. Add <span class="mono">"shadow": true</span> to try a rule on real traffic first: it is recorded in the Shadow mode report but not enforced.</p>
             <div id="pol-rules-error" class="banner warn hidden" style="margin-top:8px"></div>
             <label for="pol-pii-mode">Personal data (PII) in agent actions</label>
             <select id="pol-pii-mode">
@@ -616,6 +616,7 @@
               <option value="block">Block the action</option>
               <option value="off">Off (don't look for personal data)</option>
             </select>
+            <label class="check" style="margin-top:8px"><input type="checkbox" id="pol-pii-shadow" /> Shadow only: record what approval or block would do, don't enforce it</label>
             <label>Look for</label>
             <div id="pol-pii-kinds" style="display:flex;flex-wrap:wrap;gap:4px 14px"></div>
             <label for="pol-pii-allow">Actions allowed to carry personal data (comma-separated)</label>
@@ -636,6 +637,12 @@
             <button class="btn sm" style="margin-top:12px" onclick="testArgRules()">Test</button>
             <div id="rt-result" class="muted hidden" style="font-size:13px;margin-top:10px"></div>
           </div>
+        </div>
+
+        <div class="card">
+          <div class="card-h"><div><h2>Shadow mode report</h2><p>What shadow rules would have done to real traffic. Nothing here was enforced.</p></div>
+            <select id="sh-days" style="width:auto" onchange="loadShadow()"><option value="1">Last 24 hours</option><option value="7" selected>Last 7 days</option><option value="30">Last 30 days</option></select></div>
+          <div class="card-b"><div id="shadow-box" class="tbl-wrap"><p class="muted">Sign in as a tenant admin to see the report.</p></div></div>
         </div>
 
         <div class="card">
@@ -1104,6 +1111,7 @@
       $('pol-pii-kinds').innerHTML = Object.entries(pol.pii_kinds || {}).map(([k, label]) =>
         `<label class="check"><input type="checkbox" data-pii-kind="${esc(k)}" ${chosen.has(k) ? 'checked' : ''} /> ${esc(label.charAt(0).toUpperCase() + label.slice(1))}</label>`).join('');
       $('pol-pii-allow').value = (p.allow_actions || []).join(', ');
+      $('pol-pii-shadow').checked = !!p.shadow;
       piiLoaded = !!pol.pii;
       const pe = $('pol-pii-error');
       pe.textContent = pol.pii_error ? `The PII setting could not be read, so actions carrying personal data are denied: ${pol.pii_error}` : '';
@@ -1120,6 +1128,8 @@
           <div style="height:10px;border-radius:999px;background:var(--sunken);overflow:hidden"><div style="width:${pct}%;height:100%;background:var(--grad-hero)"></div></div>`;
       }
     } catch { $('usage-box').innerHTML = '<p class="muted">Usage unavailable.</p>'; }
+
+    if (consoleUser) loadShadow();
 
     if (consoleUser) {
       try {
@@ -1174,6 +1184,7 @@
       // Every box ticked means "all kinds", including ones added in later versions.
       kinds: kinds.length === boxes.length ? [] : kinds,
       allow_actions: $('pol-pii-allow').value.split(',').map(s => s.trim()).filter(Boolean),
+      shadow: $('pol-pii-shadow').checked,
     };
   }
   function readJson(id, fallback, what) {
@@ -1214,6 +1225,27 @@
     } catch (err) { showError(err.message); }
   }
 
+  async function loadShadow() {
+    const box = $('shadow-box');
+    try {
+      const r = await fetchJson(`/api/v1/guard/console/shadow?days=${encodeURIComponent($('sh-days').value)}`);
+      if (!r.rules.length) {
+        box.innerHTML = `<p class="muted" style="font-size:13px">No shadow rule fired in ${r.decisions} decision${r.decisions === 1 ? '' : 's'}. Add <span class="mono">"shadow": true</span> to an argument rule, or tick "Shadow only" for personal data, then let agents run.</p>`;
+        return;
+      }
+      const rows = r.rules.map(x => {
+        const pill = `<span class="pill ${x.would === 'deny' ? 'deny' : 'pending'}">${x.would === 'deny' ? 'would block' : 'would hold'}</span>`;
+        const acts = Object.entries(x.actions).map(([a, n]) => `<span style="white-space:nowrap"><span class="tag">${esc(a)}</span> ${esc(n)}</span>`).join(' ');
+        return `<tr><td data-l="Rule"><b style="word-break:break-word">${esc(x.rule)}</b><span class="sub">${acts} · last ${esc(ago(x.last_seen))}</span></td><td data-l="Would">${pill}</td><td data-l="Fired">${esc(x.fired)}</td>
+          <td data-l="Would change"><b>${esc(x.would_change)}</b></td></tr>`;
+      }).join('');
+      box.innerHTML = `<p class="muted" style="font-size:12.5px;margin-bottom:8px">${esc(r.shadowed_decisions)} of ${esc(r.decisions)} decisions touched by a shadow rule${r.truncated ? ' (only the newest are counted)' : ''}. "Would change" counts decisions that went through but would have been blocked or held.</p>
+        <table class="stack-tbl"><thead><tr><th>Rule</th><th>Would</th><th>Fired</th><th>Would change</th></tr></thead><tbody>${rows}</tbody></table>`;
+    } catch (err) {
+      box.innerHTML = `<p class="muted" style="font-size:13px">${esc(err.message)}</p>`;
+    }
+  }
+
   async function testPii() {
     showError(null);
     const out = $('pt-result');
@@ -1228,7 +1260,7 @@
     } catch (err) { showError(err.message); }
   }
 
-  Object.assign(window, { runLive, signQuorum, signOut, downloadReport, loadHistory, loadSettings, createInvite, revokeInvite, createApiKey, savePolicy, testArgRules, testPii });
+  Object.assign(window, { runLive, signQuorum, signOut, downloadReport, loadHistory, loadSettings, createInvite, revokeInvite, createApiKey, savePolicy, testArgRules, testPii, loadShadow });
   show(location.hash.slice(1) || 'overview');
   loadConsoleUser().then(refreshOps);
   health();

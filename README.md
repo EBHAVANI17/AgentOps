@@ -207,9 +207,27 @@ $500 need approval" or "never touch prod" can be written once on the server:
   `AGENTOPS_GUARD_ARG_RULES` for that tenant. Needs migration `e2e5017`.
 - Matched rules are recorded on the decision (`violations: ["arg_rule:<name>"]`) and in the reason
   reviewers see.
+- **Shadow mode:** add `"shadow": true` to a rule to try it on real traffic first. It is evaluated
+  and recorded (`"shadow": ["shadow:deny:arg_rule:<name>"]` on the decision) but never enforced.
 - Rules judge the arguments the client reports. Through the MCP gateway those are the real tool
   arguments; with hand-written SDK calls they are what the code passes. Pair rules with
   credentials that only the governed path holds.
+
+#### Shadow mode
+
+Turn a new rule on in shadow first, see what it would have done to a week of real traffic, then
+enforce it. Shadow argument rules (`"shadow": true`) and a shadow PII setting (`"shadow": true` with
+`approval` or `block`, or the console's "Shadow only" box) record what they would have done and
+change nothing:
+
+- Each decision lists the hits under `shadow`, e.g. `["shadow:approval:arg_rule:refund-over-500",
+  "shadow:deny:pii:email"]`. They are kept apart from `violations`, because nothing enforced them.
+- The console's **Shadow mode report** (Settings), or `GET /api/v1/guard/console/shadow?days=7`,
+  shows each shadow rule: how often it fired, which actions it hit, and **would change**, the
+  number of decisions that went through but would have been blocked or held. It looks at the
+  newest 5,000 shadowed decisions in the window.
+- The dry-run endpoints report shadow hits too. Settings that can't be read still fail closed;
+  shadow never turns a broken configuration into an allow.
 
 #### Personal data (PII)
 
@@ -241,6 +259,8 @@ structured arguments. What happens next is the tenant's choice:
   The default for tenants that have not set one comes from `AGENTOPS_GUARD_PII_MODE`,
   `AGENTOPS_GUARD_PII_KINDS` and `AGENTOPS_GUARD_PII_ALLOW_ACTIONS`. An invalid setting denies
   actions that carry personal data (fail closed); actions without any keep working.
+- Shadow: `"shadow": true` (or `AGENTOPS_GUARD_PII_SHADOW=true`) with `approval` or `block` only
+  records what would have happened (see "Shadow mode"); the action is allowed and masked.
 
 Both MCP gateways also defend against malicious MCP servers. They hide tools whose descriptions
 carry hidden instructions (tool poisoning) and quarantine tools whose definition changed after

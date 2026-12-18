@@ -25,6 +25,8 @@ PENDING = "pending"
 EXPIRED = "expired"
 
 MAX_DECISIONS = 2000
+SHADOW_PREFIX = "shadow:"
+SHADOW_SCAN_LIMIT = 5000
 
 logger = logging.getLogger("agentops.guard.store")
 
@@ -61,6 +63,9 @@ class Decision:
     def public(self) -> dict[str, Any]:
         data = asdict(self)
         data.pop("created_monotonic", None)
+        # Shadow tags are stored with the violations but reported apart: nothing enforced them.
+        data["shadow"] = [v for v in self.violations if v.startswith(SHADOW_PREFIX)]
+        data["violations"] = [v for v in self.violations if not v.startswith(SHADOW_PREFIX)]
         return data
 
 
@@ -146,6 +151,16 @@ class DecisionStore:
         if tenant_id is not None:
             items = [d for d in items if d.tenant_id == tenant_id]
         return items[: max(1, min(limit, 500))]
+
+    def shadow_window(
+        self, tenant_id: str, since: datetime, limit: int = SHADOW_SCAN_LIMIT
+    ) -> tuple[int, list[Decision]]:
+        """(decisions since `since`, the newest `limit` of them that carry shadow tags)."""
+        with self._lock:
+            items = [d for d in reversed(self._items.values()) if d.tenant_id == tenant_id]
+        in_window = [d for d in items if (_parse_iso(d.created_at) or since) >= since]
+        shadowed = [d for d in in_window if any(v.startswith(SHADOW_PREFIX) for v in d.violations)]
+        return len(in_window), shadowed[:limit]
 
     def clear(self) -> None:
         with self._lock:
@@ -364,6 +379,32 @@ class PersistentDecisionStore:
             ).mappings().all()
         return [_row_to_decision(r) for r in rows]
 
+    def shadow_window(
+        self, tenant_id: str, since: datetime, limit: int = SHADOW_SCAN_LIMIT
+    ) -> tuple[int, list[Decision]]:
+        import sqlalchemy as sa
+
+        from app.db.session import tenant_session
+
+        with tenant_session(tenant_id, session_factory=self._session_factory) as session:
+            total = session.execute(
+                sa.text(
+                    "SELECT count(*) FROM public.guard_decisions "
+                    "WHERE tenant_id = :t AND created_at >= :since"
+                ),
+                {"t": tenant_id, "since": since},
+            ).scalar_one()
+            rows = session.execute(
+                sa.text(
+                    "SELECT * FROM public.guard_decisions "
+                    "WHERE tenant_id = :t AND created_at >= :since "
+                    "AND violations::text LIKE '%\"shadow:%' "
+                    "ORDER BY created_at DESC LIMIT :lim"
+                ),
+                {"t": tenant_id, "since": since, "lim": max(1, min(limit, SHADOW_SCAN_LIMIT))},
+            ).mappings().all()
+        return int(total or 0), [_row_to_decision(r) for r in rows]
+
 
 def durable_mode() -> str:
     mode = os.getenv("AGENTOPS_GUARD_DURABLE", "auto").strip().lower()
@@ -528,6 +569,14 @@ class GuardDecisionStore:
             by_id[mem.decision_id] = mem
         items = sorted(by_id.values(), key=lambda d: d.created_at, reverse=True)
         return items[:capped]
+
+    def shadow_window(
+        self, tenant_id: str, since: datetime, limit: int = SHADOW_SCAN_LIMIT
+    ) -> tuple[int, list[Decision]]:
+        persistent = self._ensure_persistent()
+        if persistent is None:
+            return self._memory.shadow_window(tenant_id, since, limit)
+        return persistent.shadow_window(tenant_id, since, limit)
 
     def clear(self) -> None:
         self._memory.clear()

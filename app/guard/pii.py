@@ -13,6 +13,10 @@ and structured arguments) and, depending on the tenant's PII policy:
 (a CRM update, say): those are never held or blocked for it, but the audit copy is still
 masked.
 
+`shadow: true` with approval or block only records what would have happened
+("shadow:deny:pii:email"); the action is allowed and masked as in redact mode. Use it to see how
+often a stricter setting would fire before switching it on.
+
 Detectors are deliberately conservative: numbers are only reported when their checksum is
 valid (card numbers: Luhn plus a known issuer prefix; Aadhaar: Verhoeff; IBAN: mod 97), and a
 bare 10-digit Indian mobile number only counts next to a word such as "phone" or "mobile"
@@ -271,6 +275,8 @@ class PiiPolicy:
     mode: str = DEFAULT_MODE
     kinds: tuple[str, ...] = ()  # empty: every kind
     allow_actions: tuple[str, ...] = ()
+    # With approval/block: record what would happen ("shadow:deny:pii:<kind>"), don't enforce.
+    shadow: bool = False
 
     @property
     def active_kinds(self) -> tuple[str, ...]:
@@ -292,6 +298,7 @@ class PiiPolicy:
             "mode": self.mode,
             "kinds": list(self.kinds),
             "allow_actions": list(self.allow_actions),
+            "shadow": self.shadow,
         }
 
 
@@ -300,7 +307,7 @@ def parse_policy(raw: Any) -> PiiPolicy:
         return PiiPolicy()
     if not isinstance(raw, dict):
         raise PiiPolicyError("the PII policy must be an object")
-    unknown = set(raw) - {"mode", "kinds", "allow_actions"}
+    unknown = set(raw) - {"mode", "kinds", "allow_actions", "shadow"}
     if unknown:
         raise PiiPolicyError(f"unknown PII policy field(s): {', '.join(sorted(unknown))}")
     mode = raw.get("mode", DEFAULT_MODE)
@@ -323,10 +330,14 @@ def parse_policy(raw: Any) -> PiiPolicy:
     for a in allow:
         if not _ACTION_RE.match(a):
             raise PiiPolicyError(f"invalid action pattern in allow_actions: {a[:60]!r}")
+    shadow = raw.get("shadow", False)
+    if not isinstance(shadow, bool):
+        raise PiiPolicyError("shadow must be true or false")
     return PiiPolicy(
         mode=mode,
         kinds=tuple(dict.fromkeys(kinds)),
         allow_actions=tuple(dict.fromkeys(allow)),
+        shadow=shadow,
     )
 
 
@@ -340,6 +351,7 @@ def env_policy() -> tuple[PiiPolicy, Optional[str]]:
         "mode": (os.getenv("AGENTOPS_GUARD_PII_MODE", DEFAULT_MODE).strip().lower() or DEFAULT_MODE),
         "kinds": _list("AGENTOPS_GUARD_PII_KINDS"),
         "allow_actions": _list("AGENTOPS_GUARD_PII_ALLOW_ACTIONS"),
+        "shadow": os.getenv("AGENTOPS_GUARD_PII_SHADOW", "").strip().lower() in ("1", "true", "on", "yes"),
     }
     try:
         return parse_policy(raw), None
@@ -367,6 +379,8 @@ class PiiOutcome:
     effect: str = "none"  # none | redact | require_approval | deny
     allowed_action: bool = False
     config_error: Optional[str] = None
+    # What a shadow policy would have done (deny | require_approval); not enforced.
+    shadow_effect: Optional[str] = None
 
     @property
     def deny(self) -> bool:
@@ -378,6 +392,12 @@ class PiiOutcome:
 
     def violations(self) -> list[str]:
         return [f"pii:{k}" for k in sorted(self.found)]
+
+    def shadow_violations(self) -> list[str]:
+        if not self.shadow_effect:
+            return []
+        would = "deny" if self.shadow_effect == "deny" else "approval"
+        return [f"shadow:{would}:pii:{k}" for k in sorted(self.found)]
 
     def summary(self) -> str:
         return ", ".join(
@@ -397,6 +417,9 @@ class PiiOutcome:
             return f"{found} Actions carrying personal data need approval."
         if self.allowed_action:
             return f"{found} This action may carry personal data; it is masked in the audit log."
+        if self.shadow_effect:
+            would = "block it" if self.shadow_effect == "deny" else "send it to approval"
+            return f"{found} Shadow mode: the PII setting would {would} (not enforced); masked in the audit log."
         return f"{found} It is masked in the audit log."
 
 
@@ -428,6 +451,8 @@ def check(
     if policy.allows(action):
         return PiiOutcome(found=found, effect="redact", allowed_action=True)
     effect = {"redact": "redact", "approval": "require_approval", "block": "deny"}[policy.mode]
+    if policy.shadow and effect != "redact":
+        return PiiOutcome(found=found, effect="redact", shadow_effect=effect)
     return PiiOutcome(found=found, effect=effect)
 
 

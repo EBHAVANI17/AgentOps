@@ -291,7 +291,7 @@ def test_tenant_policy_overrides_env_and_console_api(monkeypatch):
     bad = c.put("/api/v1/guard/console/policy", json={**base, "pii": {"mode": "warn"}})
     assert bad.status_code == 422 and "mode must be one of" in bad.text
 
-    want = {"mode": "block", "kinds": ["email", "card"], "allow_actions": ["crm:"]}
+    want = {"mode": "block", "kinds": ["email", "card"], "allow_actions": ["crm:"], "shadow": False}
     put = c.put("/api/v1/guard/console/policy", json={**base, "pii": want})
     assert put.status_code == 200, put.text
     assert put.json()["pii"] == want

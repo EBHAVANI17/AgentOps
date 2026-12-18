@@ -279,6 +279,8 @@ def check(body: GuardCheckRequest, request: Request, key: ApiKey = Depends(requi
         args_from_request(body.args, body.payload),
         config_error=policy.arg_rules_error,
     )
+    # What shadow rules and a shadow PII setting would have done. Recorded, never enforced.
+    shadow_tags = [*rule_outcome.shadow_violations(), *pii_outcome.shadow_violations()]
     if rule_outcome.deny:
         decision = Decision(
             decision_id=f"ar-{uuid.uuid4().hex}",
@@ -295,7 +297,7 @@ def check(body: GuardCheckRequest, request: Request, key: ApiKey = Depends(requi
             trace_id=uuid.uuid4().hex,
             decided_at=datetime.now(timezone.utc).isoformat(),
             blocked_by="arg_rule",
-            violations=rule_outcome.violations(),
+            violations=[*rule_outcome.violations(), *shadow_tags],
         )
         STORE.add(decision)
         return decision.public()
@@ -316,7 +318,7 @@ def check(body: GuardCheckRequest, request: Request, key: ApiKey = Depends(requi
             trace_id=uuid.uuid4().hex,
             decided_at=datetime.now(timezone.utc).isoformat(),
             blocked_by="pii",
-            violations=pii_outcome.violations(),
+            violations=[*pii_outcome.violations(), *shadow_tags],
         )
         STORE.add(decision)
         return decision.public()
@@ -352,6 +354,7 @@ def check(body: GuardCheckRequest, request: Request, key: ApiKey = Depends(requi
             trace_id=uuid.uuid4().hex,
             decided_at=now,
             blocked_by="decision_model",
+            violations=list(shadow_tags),
         )
         STORE.add(decision)
         out = decision.public()
@@ -398,6 +401,8 @@ def check(body: GuardCheckRequest, request: Request, key: ApiKey = Depends(requi
         decision.violations = [*decision.violations, *pii_outcome.violations()]
         if pii_outcome.require_approval and decision.status == PENDING:
             decision.reason = f"{decision.reason} {pii_outcome.reason()}".strip()
+    if shadow_tags:
+        decision.violations = [*decision.violations, *shadow_tags]
     STORE.add(decision)
     TELEMETRY.record_check(decision, resp, started_ns=started_ns, headers=request.headers)
     if decision.status == PENDING:
@@ -778,6 +783,7 @@ def console_test_pii(body: ConsolePiiTest, request: Request) -> dict[str, Any]:
         effect = "off"
     return {
         "effect": effect,
+        "shadow": outcome.shadow_violations(),
         "found": outcome.found,
         "reason": outcome.reason() if policy.mode != "off" else "PII checks are off.",
         "masked_text": pii.audit_text(policy, SensitiveDataScrubber.scrub_text(body.text)),
@@ -800,10 +806,72 @@ def console_test_arg_rules(body: ConsoleArgRuleTest, request: Request) -> dict[s
         rules, error = policy.arg_rules, policy.arg_rules_error
     outcome = evaluate(rules, body.action, body.args, config_error=error)
     effect = "deny" if outcome.deny else "require_approval" if outcome.require_approval else "no_rule_matched"
+    if effect == "no_rule_matched":
+        reason = outcome.shadow_reason() or "No argument rule matched."
+    else:
+        reason = f"{outcome.reason()} {outcome.shadow_reason()}".strip()
     return {
         "effect": effect,
-        "reason": outcome.reason() if effect != "no_rule_matched" else "No argument rule matched.",
+        "reason": reason,
         "matched": outcome.violations(),
+        "shadow": outcome.shadow_violations(),
+    }
+
+
+@console_router.get("/shadow", summary="What shadow rules would have done")
+def console_shadow_report(
+    request: Request, days: int = Query(default=7, ge=1, le=90)
+) -> dict[str, Any]:
+    """Per shadow rule: how often it fired, and how many outcomes it would have changed.
+
+    "Would change" counts decisions that were allowed but the rule would have denied or held.
+    """
+    from datetime import timedelta
+
+    from app.guard.store import SHADOW_PREFIX, SHADOW_SCAN_LIMIT
+
+    _, tenant_id = _require_console_admin(request)
+    since = datetime.now(timezone.utc) - timedelta(days=days)
+    try:
+        total, decisions = STORE.shadow_window(tenant_id, since)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    rules: dict[str, dict[str, Any]] = {}
+    for d in decisions:
+        for tag in d.violations:
+            if not tag.startswith(SHADOW_PREFIX):
+                continue
+            _, would, source = tag.split(":", 2)
+            row = rules.setdefault(
+                source,
+                {
+                    "rule": source,
+                    "would": would,
+                    "fired": 0,
+                    "would_change": 0,
+                    "actions": {},
+                    "last_seen": d.created_at,
+                    "examples": [],
+                },
+            )
+            row["fired"] += 1
+            if d.status == ALLOW or (would == "deny" and d.status == PENDING):
+                row["would_change"] += 1
+            row["actions"][d.action] = row["actions"].get(d.action, 0) + 1
+            if len(row["examples"]) < 5:
+                row["examples"].append(
+                    {"decision_id": d.decision_id, "action": d.action, "status": d.status, "created_at": d.created_at}
+                )
+    out = sorted(rules.values(), key=lambda r: (-r["fired"], r["rule"]))
+    for row in out:
+        row["actions"] = dict(sorted(row["actions"].items(), key=lambda kv: -kv[1])[:10])
+    return {
+        "tenant_id": tenant_id,
+        "days": days,
+        "decisions": total,
+        "shadowed_decisions": len(decisions),
+        "truncated": len(decisions) >= SHADOW_SCAN_LIMIT,
+        "rules": out,
     }
 
 

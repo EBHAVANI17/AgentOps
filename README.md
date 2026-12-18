@@ -25,7 +25,7 @@ outbox to background workers.
 | `sdk-ts/` | TypeScript/JavaScript SDK (`Guard`, `governTools` for the Vercel AI SDK, Mastra, LangChain.js and the OpenAI Agents SDK). See [sdk-ts/README.md](sdk-ts/README.md) |
 | `examples/` | Quickstart, LangChain, OpenAI Agents SDK, CrewAI, Claude Agent SDK, Claude Code settings, and MCP client configs (local and remote) |
 | `Dockerfile`, `compose.yaml` | Server image; `docker compose --profile app up` runs it with Postgres |
-| `migrations/` | Alembic migrations (head: `e2e5018`) |
+| `migrations/` | Alembic migrations (head: `e2e5019`) |
 | `scripts/` | DB role bootstrap, worker runner, offline E2E demo |
 | `tests/` | Unit, security, E2E and DB test suites (see below) |
 | `docs/` | Architecture, audit and evidence records (historical; read-only) |
@@ -299,6 +299,40 @@ never exported.
 
 To try it locally: `docker compose --profile otel up -d jaeger`, set `OTEL_METRICS_EXPORTER=none`
 (Jaeger stores traces only), restart the server and open http://127.0.0.1:16686.
+
+### Action grants: make the guard impossible to skip
+
+On its own the guard is cooperative: an agent holding a real API key could call the refund API
+directly. Action grants close that gap. The service that does the work accepts a call only with
+a grant that AgentOps signed for exactly that action, and the real credentials stay with that
+service, never with the agent.
+
+1. The agent is allowed (directly or after approval) and asks for a grant:
+   `POST /api/v1/guard/decisions/{id}/grant {"audience": "refund-service"}`. The grant is an
+   Ed25519-signed JWT (`typ: agentops-grant+jwt`) that expires within 5 minutes (default 60 s).
+   It names the agent (`sub`), tenant (`tid`), action (`act`), decision (`did`), reviewers
+   (`apv`) and the SHA-256 of the RFC 8785 canonical arguments (`args`).
+2. The agent passes it on. Python: `@guard.protect(..., grant_audience="refund-service")` and
+   `current_grant()` inside the function. TypeScript:
+   `guard.run(action, { payload, grantAudience: "refund-service" }, ({ grant }) => ...)`.
+3. The service verifies it with the public keys at `GET /.well-known/jwks.json` (cached) and
+   redeems it with `POST /api/v1/grants/consume`. Python: `GrantVerifier(url,
+   audience=...).verify(grant, action=..., args=...)`. TypeScript: the same `GrantVerifier`.
+   It refuses a missing, forged, expired or replayed grant, a grant for another service or
+   action, and arguments that differ from what was approved (approve $100, send $9,000: refused).
+
+- **Single use:** several grants can be issued for one decision (retries, at most 5), but only
+  one can be redeemed; Postgres enforces this with a unique index. Grants are only issued for
+  allowed decisions up to 15 minutes old (`AGENTOPS_GRANT_MAX_DECISION_AGE`).
+- **Setup:** `python scripts/generate_grant_key.py` prints `AGENTOPS_GRANT_SIGNING_KEY=...`; put
+  it in Render's Environment as a secret. Without it, grant requests answer 503 and nothing else
+  changes. Rotation: set the new key and put the old public key (printed second) in
+  `AGENTOPS_GRANT_PREVIOUS_KEYS` until old grants have expired. Set `AGENTOPS_PUBLIC_URL` to make
+  it the issuer (`iss`); otherwise the issuer is `agentops`. Needs migration `e2e5019`.
+- **Limits:** grants protect services that check them; anything that still accepts the old shared
+  credential can still be called around AgentOps. Offline verification (`consume=False`) allows
+  replays while the grant is valid. Argument binding needs the service to rebuild the same
+  argument object the agent sent to the guard.
 
 ### Slack approvals
 

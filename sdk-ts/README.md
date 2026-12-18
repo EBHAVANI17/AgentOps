@@ -67,6 +67,8 @@ const decision = await guard.check("payments:refund", { payload: { amount: 240 }
 | `run(action, opts, fn)` / `protect(fn, opts)` | Authorize, run, report. |
 | `recordBlock(action, { reason, blockedBy })` | Record something your code refused on its own. |
 | `withSource(s)` / `withAgent(id)` | A copy with another dashboard label or agent identity. |
+| `grant(decision, audience)` | A signed, single-use action grant for an allowed decision. Or `run(action, { grantAudience }, ({ grant }) => ...)`. |
+| `new GrantVerifier({ baseUrl, audience }).verify(grant, { action, args })` | In the service that does the work: check and redeem a grant (Node 20+, Deno, Bun, browsers). `verifyGrant` checks offline with keys you pass. |
 
 It fails closed: if AgentOps can't be reached, calls are blocked with `GuardUnavailable`. Pass `failOpen: true` to let them through, marked `allow-unverified`; a bad API key is never waved through.
 

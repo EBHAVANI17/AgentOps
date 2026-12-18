@@ -57,7 +57,7 @@ from app.guard.arg_rules import (
     evaluate,
     normalize_args,
 )
-from app.guard import pii
+from app.guard import grants, pii
 from app.guard.policy_store import get_tenant_policy, upsert_tenant_policy
 from app.guard.store import ALLOW, DENY, EXPIRED, PENDING, STORE, Decision, age_seconds
 from app.integrations import slack
@@ -273,10 +273,11 @@ def check(body: GuardCheckRequest, request: Request, key: ApiKey = Depends(requi
 
     # Argument rules run on the raw arguments (amounts must not be scrubbed away) and
     # before anything else, so a deny never reaches the pipeline.
+    checked_args = args_from_request(body.args, body.payload)
     rule_outcome = evaluate(
         policy.arg_rules,
         body.action,
-        args_from_request(body.args, body.payload),
+        checked_args,
         config_error=policy.arg_rules_error,
     )
     # What shadow rules and a shadow PII setting would have done. Recorded, never enforced.
@@ -390,6 +391,7 @@ def check(body: GuardCheckRequest, request: Request, key: ApiKey = Depends(requi
         status=PENDING,
         reason="",
         trace_id=resp.trace_id,
+        args_sha256=grants.args_digest(checked_args),
     )
     _apply_run(decision, resp)
     if rule_outcome.require_approval:
@@ -484,6 +486,106 @@ def report_result(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="A result was already reported.")
     TELEMETRY.record_result(decision, result)
     return decision.public()
+
+
+class GrantRequest(BaseModel):
+    audience: str = Field(min_length=1, max_length=128, pattern=grants.AUDIENCE_PATTERN)
+    ttl_seconds: int = Field(default=grants.DEFAULT_TTL, ge=grants.MIN_TTL, le=grants.MAX_TTL)
+
+
+@router.post("/decisions/{decision_id}/grant", summary="Get a short-lived signed grant for an allowed action")
+def issue_grant(decision_id: str, body: GrantRequest, key: ApiKey = Depends(require_api_key)) -> dict[str, Any]:
+    """The receiving service checks the grant (signature, audience, action, arguments) and redeems it.
+
+    Several grants may be issued for one decision (retries), but only one can be redeemed.
+    """
+    decision = _refresh(_own(decision_id, key))
+    if decision.status != ALLOW:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Only allowed actions get a grant (this decision is '{decision.status}').",
+        )
+    decided = decision.decided_at or decision.created_at
+    try:
+        age = (datetime.now(timezone.utc) - datetime.fromisoformat(decided.replace("Z", "+00:00"))).total_seconds()
+    except (AttributeError, ValueError):
+        age = float("inf")
+    if age > grants.max_decision_age():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This decision is too old for a grant. Ask the guard again.",
+        )
+    issued, used = grants.GRANTS.stats(key.tenant_id, decision.decision_id)
+    if used:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This decision was already used.")
+    if issued >= grants.MAX_GRANTS_PER_DECISION:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many grants for this decision. Ask the guard again.",
+        )
+    try:
+        token, claims = grants.issue(decision, body.audience, body.ttl_seconds)
+    except grants.GrantError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    grants.GRANTS.add(
+        grants.GrantRecord(
+            jti=claims["jti"],
+            tenant_id=decision.tenant_id,
+            decision_id=decision.decision_id,
+            agent_id=decision.agent_id,
+            action=decision.action,
+            audience=body.audience,
+            args_sha256=claims.get("args"),
+            issued_at=datetime.fromtimestamp(claims["iat"], timezone.utc),
+            expires_at=datetime.fromtimestamp(claims["exp"], timezone.utc),
+        )
+    )
+    return {
+        "grant": token,
+        "jti": claims["jti"],
+        "audience": body.audience,
+        "decision_id": decision.decision_id,
+        "action": decision.action,
+        "args_sha256": claims.get("args"),
+        "expires_at": datetime.fromtimestamp(claims["exp"], timezone.utc).isoformat(),
+    }
+
+
+grants_router = APIRouter(tags=["Grants"])
+
+
+class ConsumeGrantRequest(BaseModel):
+    grant: str = Field(min_length=20, max_length=8000)
+    audience: str = Field(min_length=1, max_length=128, pattern=grants.AUDIENCE_PATTERN)
+
+
+@grants_router.post("/api/v1/grants/consume", summary="Redeem an action grant (single use)")
+def consume_grant(body: ConsumeGrantRequest) -> dict[str, Any]:
+    """Called by the service that receives the grant. Needs no API key: the grant is the credential.
+
+    Verifies the grant like an offline check would, then marks it used. 409 if it, or another
+    grant for the same decision, was already redeemed.
+    """
+    try:
+        claims = grants.verify(body.grant, body.audience)
+    except grants.GrantError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    outcome = grants.GRANTS.consume(str(claims.get("tid") or ""), str(claims["jti"]))
+    if outcome == "ok":
+        return {"consumed": True, "claims": claims}
+    detail = {
+        "used": "This grant was already used.",
+        "decision_used": "This decision was already used with another grant.",
+        "expired": "Grant expired.",
+        "unknown": "Grant not recognised.",
+    }[outcome]
+    code = status.HTTP_401_UNAUTHORIZED if outcome in ("expired", "unknown") else status.HTTP_409_CONFLICT
+    raise HTTPException(status_code=code, detail=detail)
+
+
+@grants_router.get("/.well-known/jwks.json", summary="Public keys that sign action grants")
+def grant_jwks() -> dict[str, Any]:
+    return grants.jwks()
 
 
 # ----------------------------------------------------------------------

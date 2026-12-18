@@ -209,6 +209,32 @@ options = ClaudeAgentOptions(hooks=agent_sdk_hooks(Guard.from_env(agent_id="rele
 
 See `examples/claude_agent_sdk_agent.py`.
 
+## 7. Action grants: the service only works through AgentOps
+
+```python
+from agentops_client import current_grant
+
+@guard.protect(action="payments:refund", grant_audience="refund-service")
+def refund(order_id: str, amount: float):
+    # The refund API holds the payment credentials and requires the grant.
+    return httpx.post(REFUND_API, json={"order_id": order_id, "amount": amount},
+                      headers={"X-AgentOps-Grant": current_grant()})
+```
+
+In the refund API:
+
+```python
+from agentops_client.grants import GrantVerifier, GrantVerificationError
+
+verifier = GrantVerifier("https://agentops.example.com", audience="refund-service")
+grant = verifier.verify(request.headers["X-AgentOps-Grant"], action="payments:refund",
+                        args={"order_id": body["order_id"], "amount": body["amount"]})
+```
+
+`verify` checks the signature, expiry, service, action and arguments, then redeems the grant so
+it works once. It raises `GrantVerificationError` (`GrantAlreadyUsed` for a replay). `guard.grant(decision,
+audience)` fetches a grant yourself; `with guard.action(..., grant_audience=...)` works too.
+
 ## API
 
 All requests send `Authorization: Bearer <api key>`.
@@ -220,5 +246,9 @@ All requests send `Authorization: Bearer <api key>`.
 | `POST /api/v1/guard/decisions/{id}/result` | Body `{status: succeeded or failed, output, error, duration_ms}`. Report what happened, once. |
 | `GET /api/v1/guard/decisions` | Recent decisions for your tenant. |
 | `POST /api/v1/guard/blocked` | Body `{agent_id, action, reason, blocked_by, resource?, payload?, findings?, source?}`. Records something the client refused on its own. It can only add denials. |
+
+| `POST /api/v1/guard/decisions/{id}/grant` | Body `{audience, ttl_seconds?}`. A signed, single-use action grant for an allowed decision (see the main README, "Action grants"). |
+| `POST /api/v1/grants/consume` | Body `{grant, audience}`, no API key. Called by the receiving service to redeem a grant once. |
+| `GET /.well-known/jwks.json` | Public keys that sign grants. |
 
 The tenant and roles come from the API key, not from the request.

@@ -24,6 +24,9 @@ services:
         sync: false
       - key: SENTRY_ENVIRONMENT
         value: production
+      # Action grants (python scripts/generate_grant_key.py). Without it, grants answer 503.
+      - key: AGENTOPS_GRANT_SIGNING_KEY
+        sync: false
       # Slack approvals (optional). See README "Slack approvals".
       - key: AGENTOPS_SLACK_BOT_TOKEN
         sync: false

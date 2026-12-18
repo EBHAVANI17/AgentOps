@@ -59,6 +59,8 @@ class Decision:
     blocked_by: Optional[str] = None
     violations: list[str] = field(default_factory=list)
     result: Optional[dict[str, Any]] = None
+    # SHA-256 of the canonical arguments checked; action grants are bound to it.
+    args_sha256: Optional[str] = None
 
     def public(self) -> dict[str, Any]:
         data = asdict(self)
@@ -66,6 +68,8 @@ class Decision:
         # Shadow tags are stored with the violations but reported apart: nothing enforced them.
         data["shadow"] = [v for v in self.violations if v.startswith(SHADOW_PREFIX)]
         data["violations"] = [v for v in self.violations if not v.startswith(SHADOW_PREFIX)]
+        # Not returned: a digest of low-entropy arguments (an email) can be guessed back.
+        data.pop("args_sha256", None)
         return data
 
 
@@ -224,6 +228,7 @@ def _row_to_decision(row: Any) -> Decision:
         blocked_by=mapping.get("blocked_by"),
         violations=_list(mapping.get("violations")),
         result=result if isinstance(result, dict) else None,
+        args_sha256=(str(mapping["args_sha256"]) if mapping.get("args_sha256") else None),
     )
 
 
@@ -262,6 +267,7 @@ class PersistentDecisionStore:
             "blocked": decision.blocked_by,
             "violations": json.dumps(list(decision.violations)),
             "result": json.dumps(decision.result) if decision.result is not None else None,
+            "args_sha256": decision.args_sha256,
         }
         sql = sa.text(
             """
@@ -269,12 +275,12 @@ class PersistentDecisionStore:
                 decision_id, tenant_id, key_label, agent_id, source, action, resource,
                 payload, redacted, status, reason, trace_id, created_at, decided_at,
                 approval_id, required_quorum, approvers, rejected_by, blocked_by,
-                violations, result
+                violations, result, args_sha256
             ) VALUES (
                 :id, :t, :label, :agent, :source, :action, :resource,
                 :payload, :redacted, :status, :reason, :trace, :created, :decided,
                 :approval, :quorum, CAST(:approvers AS jsonb), :rejected, :blocked,
-                CAST(:violations AS jsonb), CAST(:result AS jsonb)
+                CAST(:violations AS jsonb), CAST(:result AS jsonb), :args_sha256
             )
             ON CONFLICT (decision_id) DO UPDATE SET
                 key_label = EXCLUDED.key_label,
@@ -294,7 +300,8 @@ class PersistentDecisionStore:
                 rejected_by = EXCLUDED.rejected_by,
                 blocked_by = EXCLUDED.blocked_by,
                 violations = EXCLUDED.violations,
-                result = COALESCE(public.guard_decisions.result, EXCLUDED.result)
+                result = COALESCE(public.guard_decisions.result, EXCLUDED.result),
+                args_sha256 = COALESCE(public.guard_decisions.args_sha256, EXCLUDED.args_sha256)
             """
         )
         with tenant_session(decision.tenant_id, session_factory=self._session_factory) as session:

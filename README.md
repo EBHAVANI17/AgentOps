@@ -25,7 +25,7 @@ outbox to background workers.
 | `sdk-ts/` | TypeScript/JavaScript SDK (`Guard`, `governTools` for the Vercel AI SDK, Mastra, LangChain.js and the OpenAI Agents SDK). See [sdk-ts/README.md](sdk-ts/README.md) |
 | `examples/` | Quickstart, LangChain, OpenAI Agents SDK, CrewAI, Claude Agent SDK, Claude Code settings, and MCP client configs (local and remote) |
 | `Dockerfile`, `compose.yaml` | Server image; `docker compose --profile app up` runs it with Postgres |
-| `migrations/` | Alembic migrations (head: `e2e5019`) |
+| `migrations/` | Alembic migrations (head: `e2e5020`) |
 | `scripts/` | DB role bootstrap, worker runner, offline E2E demo |
 | `tests/` | Unit, security, E2E and DB test suites (see below) |
 | `docs/` | Architecture, audit and evidence records (historical; read-only) |
@@ -427,6 +427,33 @@ started with `scripts/run_worker.py` send only.
   `{"truncated": true, "keys": [...]}`.
 - Each event has an id, so a client never sees the same event twice, from replay and live delivery
   or from two relays.
+
+#### Running more than one server
+
+With Postgres configured (`AGENTOPS_GUARD_DURABLE=auto` and the runtime password set, or
+`AGENTOPS_GUARD_DURABLE=on`), any number of API servers, or uvicorn workers, can run against one
+database. Every server sees the same:
+
+- **Decisions.** The database is the source of truth. If a reviewer approves on server B, an agent
+  polling server A gets `allow`, not a stale `pending`.
+- **Approval inbox.** Requests already approved, rejected or expired on another server drop out of
+  every server's inbox. Signing one again is refused.
+- **HTTP rate limit.** `AGENTOPS_HTTP_RATE_LIMIT` is one budget per client across all servers
+  (sliding window), not one per server.
+- **Login lockout.** 5 failed logins lock that user and IP out on every server.
+- **Alerts and Slack.** An alert goes out once, not once per server; deny bursts are counted
+  across servers; any server can update an approval's Slack message.
+
+This state lives in `public.shared_counters` and `public.shared_flags` (migration `e2e5020`,
+`app/shared_state.py`). Keys are hashed, so these tables hold no IP addresses, API keys or tenant
+ids in readable form. The runtime role reaches them only through `SECURITY DEFINER` functions. If
+the database can't be reached, each server falls back to its own memory for 30 seconds and logs
+a warning, so requests are never blocked by it.
+
+Every server also needs the same secrets: `AGENTOPS_DASHBOARD_SESSION_SECRET` (or logins only
+work on the server that issued them), `AGENTOPS_GRANT_SIGNING_KEY` and `AGENTOPS_APPROVAL_SECRET`.
+Still per server: the dashboard's short list of recent runs used to turn a run into an eval
+example (the full run history is in Postgres).
 
 #### Crash safety (approve, claim, run, complete)
 

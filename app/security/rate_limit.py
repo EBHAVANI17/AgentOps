@@ -1,6 +1,9 @@
-"""Simple in-process HTTP rate limiter (launch hardening).
+"""HTTP rate limiter (launch hardening).
 
-Per-client token bucket keyed by API key header hash when present, else client IP.
+Per-client limit keyed by API key header hash when present, else client IP.
+With Postgres configured (AGENTOPS_GUARD_DURABLE on/auto) the count is shared by
+every API server (sliding window, app/shared_state.py), so running N servers does
+not multiply the limit by N. Without a database it is a per-process token bucket.
 Exempts health probes and static console assets. Configure via:
 
   AGENTOPS_HTTP_RATE_LIMIT=120          # requests per window (0 = off)
@@ -16,6 +19,7 @@ import threading
 import time
 from typing import Callable, Optional
 
+from starlette.concurrency import run_in_threadpool
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -78,7 +82,7 @@ class _Bucket:
 
 
 class RateLimitMiddleware(BaseHTTPMiddleware):
-    """In-memory per-process limiter. Fine for single-node; edge gateway for fleets."""
+    """Shared limiter when Postgres is configured; per-process token bucket otherwise."""
 
     def __init__(self, app, *, limit: Optional[int] = None, window: Optional[float] = None) -> None:
         super().__init__(app)
@@ -119,7 +123,15 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         if active_limit <= 0 or _exempt(path):
             return await call_next(request)
 
-        ok, retry_after = self._allow(_client_key(request))
+        from app import shared_state
+
+        key = _client_key(request)
+        if shared_state.is_shared():
+            ok, retry_after = await run_in_threadpool(
+                shared_state.throttle, f"http:{key}", active_limit, self._window
+            )
+        else:
+            ok, retry_after = self._allow(key)
         if not ok:
             return JSONResponse(
                 status_code=429,

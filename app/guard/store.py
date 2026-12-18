@@ -495,17 +495,28 @@ class GuardDecisionStore:
             logger.exception("usage meter record_decision failed")
 
     def get(self, decision_id: str, tenant_id: Optional[str] = None) -> Optional[Decision]:
-        d = self._memory.get(decision_id, tenant_id=tenant_id)
-        if d is not None:
-            return d
         persistent = self._ensure_persistent()
         if persistent is None:
-            return None
-        if tenant_id is not None:
-            return persistent.get(tenant_id, decision_id)
-        return persistent.get_by_id(decision_id)
+            return self._memory.get(decision_id, tenant_id=tenant_id)
+        # The database is the source of truth: another API server may have resolved this
+        # decision (an approval signed there) since this process cached it.
+        try:
+            if tenant_id is not None:
+                fresh = persistent.get(tenant_id, decision_id)
+            else:
+                fresh = persistent.get_by_id(decision_id)
+        except Exception:  # noqa: BLE001 — fall back to this process's copy
+            logger.warning("guard decision read failed; using cached copy", exc_info=True)
+            return self._memory.get(decision_id, tenant_id=tenant_id)
+        if fresh is None:
+            return self._memory.get(decision_id, tenant_id=tenant_id)
+        self._memory.save(fresh)
+        return fresh
 
     def update(self, decision_id: str, **changes: Any) -> Optional[Decision]:
+        if self._ensure_persistent() is not None:
+            # Start from the database copy so a stale cache can't overwrite another server's write.
+            self.get(decision_id)
         d = self._memory.update(decision_id, **changes)
         if d is None:
             # Load from DB into memory, then apply.
@@ -553,10 +564,10 @@ class GuardDecisionStore:
 
         if tenant_id is not None:
             db_items = persistent.recent(tenant_id, capped)
-            # Prefer DB as source of truth; overlay fresher in-memory copies.
-            by_id = {d.decision_id: d for d in db_items}
-            for mem in self._memory.recent(tenant_id, capped):
-                by_id[mem.decision_id] = mem
+            # DB is the source of truth (another server may have resolved a decision);
+            # memory only adds decisions the DB doesn't have.
+            by_id = {mem.decision_id: mem for mem in self._memory.recent(tenant_id, capped)}
+            by_id.update({d.decision_id: d for d in db_items})
             items = sorted(by_id.values(), key=lambda d: d.created_at, reverse=True)
             return items[:capped]
 
@@ -568,12 +579,10 @@ class GuardDecisionStore:
             tenants.update(k.tenant_id for k in configured_keys())
         except Exception:  # noqa: BLE001
             pass
-        by_id: dict[str, Decision] = {}
+        by_id: dict[str, Decision] = {mem.decision_id: mem for mem in self._memory.recent(None, capped)}
         for t in sorted(tenants):
             for d in persistent.recent(t, capped):
                 by_id[d.decision_id] = d
-        for mem in self._memory.recent(None, capped):
-            by_id[mem.decision_id] = mem
         items = sorted(by_id.values(), key=lambda d: d.created_at, reverse=True)
         return items[:capped]
 

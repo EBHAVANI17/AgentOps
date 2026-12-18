@@ -42,6 +42,7 @@ from app.security.dependencies import (
 from app.security.identity import AgentIdentity
 
 from app.observability.error_tracking import init_error_tracking
+from app.integrations.slack import router as slack_router
 
 logger = logging.getLogger("agentops.runtime")
 
@@ -76,6 +77,7 @@ app.include_router(tasks_router)
 app.include_router(guard_router)
 app.include_router(guard_console_router)
 app.include_router(decision_models_router)
+app.include_router(slack_router)
 
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"

@@ -56,6 +56,7 @@ from app.guard.arg_rules import (
 )
 from app.guard.policy_store import get_tenant_policy, upsert_tenant_policy
 from app.guard.store import ALLOW, DENY, EXPIRED, PENDING, STORE, Decision, age_seconds
+from app.integrations import slack
 from app.observability.scrubber import SensitiveDataScrubber
 from app.observability.telemetry import TELEMETRY
 from app.security.operator_auth import current_operator_session, current_tenant_id
@@ -211,6 +212,7 @@ def _on_run(resp: live_ops.LiveRunResponse) -> None:
         STORE.save(decision)
         if decision.status != PENDING:
             TELEMETRY.record_resolution(decision)
+            slack.notify_resolved(decision)
 
 
 live_ops.add_run_listener(_on_run)
@@ -233,6 +235,7 @@ def _refresh(decision: Decision) -> Decision:
         decision.decided_at = datetime.now(timezone.utc).isoformat()
         STORE.save(decision)
         TELEMETRY.record_resolution(decision)
+        slack.notify_resolved(decision)
     return decision
 
 
@@ -354,6 +357,8 @@ def check(body: GuardCheckRequest, request: Request, key: ApiKey = Depends(requi
             decision.reason = f"{decision.reason} {rule_outcome.reason()}".strip()
     STORE.add(decision)
     TELEMETRY.record_check(decision, resp, started_ns=started_ns, headers=request.headers)
+    if decision.status == PENDING:
+        slack.notify_pending(decision)
     out = decision.public()
     if dm_advice is not None:
         out["decision_model"] = dm_advice.payload

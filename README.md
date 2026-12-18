@@ -249,6 +249,46 @@ never exported.
 To try it locally: `docker compose --profile otel up -d jaeger`, set `OTEL_METRICS_EXPORTER=none`
 (Jaeger stores traces only), restart the server and open http://127.0.0.1:16686.
 
+### Slack approvals
+
+Risky actions can be approved or rejected straight from Slack. Each pending decision is posted
+to a channel with the agent, action, resource, the reason it needs approval and the scrubbed
+payload, plus **Approve** and **Reject** buttons. The message updates as people sign, and again
+when the decision is approved, rejected or expires. It is the same approval as in the console:
+two *different* reviewers are still needed (approving in the console and then in Slack counts
+once), the requesting agent can't approve itself, and one rejection ends it.
+
+Setup:
+
+1. Create a Slack app at api.slack.com/apps. Under **OAuth & Permissions** add the bot scope
+   `chat:write`, install it to the workspace and copy the **Bot User OAuth Token** (`xoxb-...`).
+2. Under **Interactivity & Shortcuts** turn interactivity on and set the Request URL to
+   `https://<your-host>/api/v1/integrations/slack/interactions`. Copy the **Signing Secret** from
+   **Basic Information**.
+3. Invite the bot to the channel (`/invite @your-app`) and copy the channel ID.
+4. Find each reviewer's Slack member ID (profile, then the menu, then "Copy member ID").
+5. Set:
+
+```
+AGENTOPS_SLACK_BOT_TOKEN=xoxb-...
+AGENTOPS_SLACK_SIGNING_SECRET=...
+AGENTOPS_SLACK_CHANNELS=tenant-acme=C0123,*=C0999   # or just C0123 for every tenant
+AGENTOPS_SLACK_REVIEWERS=U0AAA=alice@tenant-acme,U0BBB=bob@tenant-acme
+AGENTOPS_PUBLIC_URL=https://<your-host>              # optional "Open in console" button
+```
+
+- A click counts only with a valid Slack signature (checked against the signing secret, at most
+  5 minutes old) and from a member ID listed in `AGENTOPS_SLACK_REVIEWERS`. Anyone else in the
+  channel gets a private "not a reviewer" note and nothing changes.
+- Each member ID signs as the reviewer name after `=`, so use the same name as their console
+  account. Names are matched case-insensitively.
+- A reviewer acts only for the tenant after `@`. `@*` (every tenant) must be written explicitly.
+- Without the signing secret or reviewers, messages are posted without buttons (notification only).
+- Slack being slow or down never delays or changes a guard decision.
+- Message updates are tracked in memory, so after a restart an older message may keep its
+  buttons. Clicking one on a decision that is already settled changes nothing and replies privately
+  that the approval is no longer pending.
+
 ### Error tracking: Sentry
 
 Set `SENTRY_DSN` (from a Sentry project) and unhandled errors are reported with a stack trace and

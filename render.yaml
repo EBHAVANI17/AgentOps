@@ -24,3 +24,12 @@ services:
         sync: false
       - key: SENTRY_ENVIRONMENT
         value: production
+      # Slack approvals (optional). See README "Slack approvals".
+      - key: AGENTOPS_SLACK_BOT_TOKEN
+        sync: false
+      - key: AGENTOPS_SLACK_SIGNING_SECRET
+        sync: false
+      - key: AGENTOPS_SLACK_CHANNELS
+        sync: false
+      - key: AGENTOPS_SLACK_REVIEWERS
+        sync: false

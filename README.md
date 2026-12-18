@@ -25,7 +25,7 @@ outbox to background workers.
 | `sdk-ts/` | TypeScript/JavaScript SDK (`Guard`, `governTools` for the Vercel AI SDK, Mastra, LangChain.js and the OpenAI Agents SDK). See [sdk-ts/README.md](sdk-ts/README.md) |
 | `examples/` | Quickstart, LangChain, OpenAI Agents SDK, CrewAI, Claude Agent SDK, Claude Code settings, and MCP client configs (local and remote) |
 | `Dockerfile`, `compose.yaml` | Server image; `docker compose --profile app up` runs it with Postgres |
-| `migrations/` | Alembic migrations (head: `e2e5017`) |
+| `migrations/` | Alembic migrations (head: `e2e5018`) |
 | `scripts/` | DB role bootstrap, worker runner, offline E2E demo |
 | `tests/` | Unit, security, E2E and DB test suites (see below) |
 | `docs/` | Architecture, audit and evidence records (historical; read-only) |
@@ -210,6 +210,37 @@ $500 need approval" or "never touch prod" can be written once on the server:
 - Rules judge the arguments the client reports. Through the MCP gateway those are the real tool
   arguments; with hand-written SDK calls they are what the code passes. Pair rules with
   credentials that only the governed path holds.
+
+#### Personal data (PII)
+
+Every `/guard/check` is scanned for personal data in the payload, the resource and the
+structured arguments. What happens next is the tenant's choice:
+
+| Mode | Action | Audit log |
+| --- | --- | --- |
+| `redact` (default) | allowed | personal data masked as `[PII:email]` etc. |
+| `approval` | sent to the approval inbox (and Slack) | masked |
+| `block` | denied before the pipeline runs (`blocked_by: "pii"`) | masked |
+| `off` | unchanged (only the secret scrubber runs, as before) | not masked |
+
+- Detected: email addresses, phone numbers, payment card numbers, US SSNs, Aadhaar numbers,
+  PANs, IBANs and UK national insurance numbers. Numbers only count when their checksum is valid
+  (Luhn plus a card issuer prefix, Verhoeff for Aadhaar, mod 97 for IBAN), and a bare 10-digit
+  Indian mobile number only counts next to a word such as "phone" or "mobile" (a JSON key counts),
+  so order ids and timestamps are not flagged. Names and postal addresses are **not** detected.
+- `allow_actions` lists action prefixes or globs that are expected to carry personal data
+  (`crm:update_contact`). They are never held or blocked for it, but the audit copy is still
+  masked. `kinds` limits which kinds are looked for.
+- Found kinds are recorded on the decision as `violations: ["pii:email", ...]`, also when the
+  action was allowed, and the reason says how many distinct values were found. The raw values
+  are never stored or returned: decisions, reported results (`/result`), client blocks
+  (`/blocked`) and Slack messages all carry the masked text.
+- Tenants set this in the console (Settings, "Tenant Guard Policy", and "Test personal-data
+  check" for a dry run), or with `PUT /api/v1/guard/console/policy` (`"pii": {"mode", "kinds",
+  "allow_actions"}`) and `POST /api/v1/guard/console/policy/pii/test`. Needs migration `e2e5018`.
+  The default for tenants that have not set one comes from `AGENTOPS_GUARD_PII_MODE`,
+  `AGENTOPS_GUARD_PII_KINDS` and `AGENTOPS_GUARD_PII_ALLOW_ACTIONS`. An invalid setting denies
+  actions that carry personal data (fail closed); actions without any keep working.
 
 Both MCP gateways also defend against malicious MCP servers. They hide tools whose descriptions
 carry hidden instructions (tool poisoning) and quarantine tools whose definition changed after

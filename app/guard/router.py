@@ -22,6 +22,9 @@ Server-side policy (cannot be weakened by the client):
   AGENTOPS_GUARD_ALLOWED_REGIONS   regions actions may run in (default us-east-1,eu-central-1)
   AGENTOPS_GUARD_ARG_RULES         JSON list of argument rules, e.g. "refunds over 500 need
                                    approval" (app/guard/arg_rules.py); tenants can set their own
+  AGENTOPS_GUARD_PII_MODE          what to do with personal data found in a check: off, redact
+                                   (default: allow and mask it in the audit log), approval or
+                                   block (app/guard/pii.py); also _PII_KINDS, _PII_ALLOW_ACTIONS
 Tenant and roles come from the API key (see app/guard/api_keys.py).
 """
 
@@ -54,6 +57,7 @@ from app.guard.arg_rules import (
     evaluate,
     normalize_args,
 )
+from app.guard import pii
 from app.guard.policy_store import get_tenant_policy, upsert_tenant_policy
 from app.guard.store import ALLOW, DENY, EXPIRED, PENDING, STORE, Decision, age_seconds
 from app.integrations import slack
@@ -172,6 +176,11 @@ class GuardBlockedRequest(BaseModel):
     source: str = Field(default="api", pattern=_SOURCE_RE)
 
 
+def _audit(policy: Any, text: str) -> str:
+    """The copy of client text that is stored: secrets scrubbed, personal data masked."""
+    return pii.audit_text(policy.pii, SensitiveDataScrubber.scrub_text(text or ""))
+
+
 def _blocked_step(resp: live_ops.LiveRunResponse) -> Optional[live_ops.StepTrace]:
     return next((s for s in resp.steps if s.status in {"BLOCKED", "FAILED"}), None)
 
@@ -251,9 +260,16 @@ def check(body: GuardCheckRequest, request: Request, key: ApiKey = Depends(requi
     started_ns = time.time_ns()
     policy = get_tenant_policy(key.tenant_id)
     regions = list(policy.allowed_regions)
-    payload = SensitiveDataScrubber.scrub_text(body.payload)
+    payload = _audit(policy, body.payload)
     resource = body.resource.strip() or f"agent://{body.agent_id}"
-    scrubbed_resource = SensitiveDataScrubber.scrub_text(resource)[:200]
+    scrubbed_resource = _audit(policy, resource)[:200]
+    # Personal data is looked for in the raw values, before anything is masked.
+    pii_outcome = pii.check(
+        policy.pii,
+        body.action,
+        [body.payload, body.resource, *pii.flatten(body.args)],
+        config_error=policy.pii_error,
+    )
 
     # Argument rules run on the raw arguments (amounts must not be scrubbed away) and
     # before anything else, so a deny never reaches the pipeline.
@@ -280,6 +296,27 @@ def check(body: GuardCheckRequest, request: Request, key: ApiKey = Depends(requi
             decided_at=datetime.now(timezone.utc).isoformat(),
             blocked_by="arg_rule",
             violations=rule_outcome.violations(),
+        )
+        STORE.add(decision)
+        return decision.public()
+
+    if pii_outcome.deny:
+        decision = Decision(
+            decision_id=f"pii-{uuid.uuid4().hex}",
+            tenant_id=key.tenant_id,
+            key_label=key.label,
+            agent_id=body.agent_id,
+            source=body.source,
+            action=body.action,
+            resource=scrubbed_resource,
+            payload=payload,
+            redacted=payload != body.payload,
+            status=DENY,
+            reason=pii_outcome.reason(),
+            trace_id=uuid.uuid4().hex,
+            decided_at=datetime.now(timezone.utc).isoformat(),
+            blocked_by="pii",
+            violations=pii_outcome.violations(),
         )
         STORE.add(decision)
         return decision.public()
@@ -333,6 +370,7 @@ def check(body: GuardCheckRequest, request: Request, key: ApiKey = Depends(requi
         estimated_tokens=body.estimated_tokens,
         require_approval=body.risk == "high"
         or rule_outcome.require_approval
+        or pii_outcome.require_approval
         or (dm_advice.force_approval if dm_advice is not None else False),
     )
     resp = live_ops.run_pipeline(req, _runtime(key.tenant_id))
@@ -355,6 +393,11 @@ def check(body: GuardCheckRequest, request: Request, key: ApiKey = Depends(requi
         decision.violations = [*decision.violations, *rule_outcome.violations()]
         if decision.status == PENDING:
             decision.reason = f"{decision.reason} {rule_outcome.reason()}".strip()
+    if pii_outcome.found:
+        # Recorded on every decision that carried personal data, so the audit log shows it.
+        decision.violations = [*decision.violations, *pii_outcome.violations()]
+        if pii_outcome.require_approval and decision.status == PENDING:
+            decision.reason = f"{decision.reason} {pii_outcome.reason()}".strip()
     STORE.add(decision)
     TELEMETRY.record_check(decision, resp, started_ns=started_ns, headers=request.headers)
     if decision.status == PENDING:
@@ -371,7 +414,8 @@ def check(body: GuardCheckRequest, request: Request, key: ApiKey = Depends(requi
 def record_blocked(
     body: GuardBlockedRequest, request: Request, key: ApiKey = Depends(require_api_key)
 ) -> dict[str, Any]:
-    payload = SensitiveDataScrubber.scrub_text(body.payload)
+    policy = get_tenant_policy(key.tenant_id)
+    payload = _audit(policy, body.payload)
     now = datetime.now(timezone.utc).isoformat()
     decision = Decision(
         decision_id=f"blk-{uuid.uuid4().hex}",
@@ -380,11 +424,11 @@ def record_blocked(
         agent_id=body.agent_id,
         source=body.source,
         action=body.action,
-        resource=SensitiveDataScrubber.scrub_text(body.resource.strip() or f"agent://{body.agent_id}")[:200],
+        resource=_audit(policy, body.resource.strip() or f"agent://{body.agent_id}")[:200],
         payload=payload,
         redacted=payload != body.payload,
         status=DENY,
-        reason=SensitiveDataScrubber.scrub_text(body.reason)[:500],
+        reason=_audit(policy, body.reason)[:500],
         trace_id=uuid.uuid4().hex,
         decided_at=now,
         blocked_by=body.blocked_by,
@@ -407,8 +451,8 @@ def list_decisions(
     return {"decisions": [_refresh(d).public() for d in STORE.recent(key.tenant_id, limit)]}
 
 
-def _clip(text: str, limit: int = MAX_RESULT_TEXT) -> str:
-    text = SensitiveDataScrubber.scrub_text(text or "")
+def _clip(text: str, limit: int = MAX_RESULT_TEXT, policy: Any = None) -> str:
+    text = _audit(policy, text) if policy is not None else SensitiveDataScrubber.scrub_text(text or "")
     return text if len(text) <= limit else text[:limit] + "...[truncated]"
 
 
@@ -422,10 +466,11 @@ def report_result(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Only allowed actions can report a result (this decision is '{decision.status}').",
         )
+    policy = get_tenant_policy(key.tenant_id)
     result = {
         "status": body.status,
-        "output": _clip(body.output),
-        "error": _clip(body.error, 2000),
+        "output": _clip(body.output, policy=policy),
+        "error": _clip(body.error, 2000, policy=policy),
         "duration_ms": body.duration_ms,
         "reported_at": datetime.now(timezone.utc).isoformat(),
     }
@@ -631,6 +676,9 @@ def console_get_policy(request: Request) -> dict[str, Any]:
             "allowed_regions": list(d.allowed_regions),
             "arg_rules": [r.to_dict() for r in d.arg_rules],
             "arg_rules_error": d.arg_rules_error,
+            "pii": d.pii.to_dict(),
+            "pii_error": d.pii_error,
+            "pii_kinds": dict(pii.KIND_LABELS),
         }
     return _policy_out(tenant_id, get_tenant_policy(tenant_id))
 
@@ -644,6 +692,9 @@ def _policy_out(tenant_id: str, policy: Any) -> dict[str, Any]:
         "allowed_regions": list(policy.allowed_regions),
         "arg_rules": [r.to_dict() for r in policy.arg_rules],
         "arg_rules_error": policy.arg_rules_error,
+        "pii": policy.pii.to_dict(),
+        "pii_error": policy.pii_error,
+        "pii_kinds": dict(pii.KIND_LABELS),
     }
 
 
@@ -653,6 +704,21 @@ class ConsolePolicyUpdate(BaseModel):
     allowed_regions: list[str] = Field(default_factory=lambda: ["us-east-1", "eu-central-1"])
     # Omit to keep the stored rules (older console pages do not send this field).
     arg_rules: Optional[list[dict[str, Any]]] = None
+    # {"mode", "kinds", "allow_actions"}; omit to keep the stored PII policy.
+    pii: Optional[dict[str, Any]] = None
+
+
+class ConsolePiiTest(BaseModel):
+    action: str = Field(min_length=1, max_length=120, pattern=_ACTION_RE)
+    text: str = Field(default="", max_length=MAX_PAYLOAD)
+    args: dict[str, Any] = Field(default_factory=dict)
+    # PII policy to try; omit to test the tenant's saved one.
+    pii: Optional[dict[str, Any]] = None
+
+    @field_validator("args")
+    @classmethod
+    def _args_size(cls, value: dict[str, Any]) -> dict[str, Any]:
+        return check_args_size(value) or {}
 
 
 class ConsoleArgRuleTest(BaseModel):
@@ -678,10 +744,44 @@ def console_put_policy(body: ConsolePolicyUpdate, request: Request) -> dict[str,
             allowed_regions=body.allowed_regions,
             updated_by=username,
             arg_rules=body.arg_rules,
+            pii=body.pii,
         )
-    except ArgRuleError as exc:
+    except (ArgRuleError, pii.PiiPolicyError) as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     return _policy_out(tenant_id, policy)
+
+
+@console_router.post("/policy/pii/test", summary="Try the PII policy against sample text")
+def console_test_pii(body: ConsolePiiTest, request: Request) -> dict[str, Any]:
+    """Dry run: what the guard would find and do. Saves and records nothing.
+
+    The response holds only the masked text, never the personal data itself.
+    """
+    _, tenant_id = _require_console_admin(request)
+    if body.pii is not None:
+        try:
+            policy, error = pii.parse_policy(body.pii), None
+        except pii.PiiPolicyError as exc:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    else:
+        saved = get_tenant_policy(tenant_id)
+        policy, error = saved.pii, saved.pii_error
+    texts = [body.text, *pii.flatten(body.args)]
+    outcome = pii.check(policy, body.action, texts, config_error=error)
+    effect = {
+        "none": "allow",
+        "redact": "allow_and_mask",
+        "require_approval": "require_approval",
+        "deny": "deny",
+    }[outcome.effect]
+    if policy.mode == "off":
+        effect = "off"
+    return {
+        "effect": effect,
+        "found": outcome.found,
+        "reason": outcome.reason() if policy.mode != "off" else "PII checks are off.",
+        "masked_text": pii.audit_text(policy, SensitiveDataScrubber.scrub_text(body.text)),
+    }
 
 
 @console_router.post("/policy/arg-rules/test", summary="Try argument rules against sample arguments")

@@ -413,6 +413,45 @@ class PersistentDecisionStore:
         return int(total or 0), [_row_to_decision(r) for r in rows]
 
 
+# ----------------------------------------------------------------------
+# Tamper-evident audit chain (app/audit/chain.py)
+# ----------------------------------------------------------------------
+def _sha(text: Optional[str]) -> Optional[str]:
+    import hashlib
+
+    return hashlib.sha256(text.encode("utf-8")).hexdigest() if text else None
+
+
+def _audit_state(d: Decision) -> tuple:
+    return (d.status, tuple(d.approvers), d.rejected_by, d.blocked_by, d.approval_id, d.decided_at)
+
+
+def audit_body(d: Decision) -> dict[str, Any]:
+    """What the chain records about a decision. The scrubbed payload is recorded as a hash."""
+    return {
+        "decision_id": d.decision_id,
+        "agent_id": d.agent_id,
+        "key_label": d.key_label,
+        "source": d.source,
+        "action": d.action,
+        "resource": d.resource,
+        "status": d.status,
+        "reason": (d.reason or "")[:500],
+        "blocked_by": d.blocked_by,
+        "violations": list(d.violations)[:20],
+        "approval_id": d.approval_id,
+        "required_quorum": d.required_quorum,
+        "approvers": list(d.approvers),
+        "rejected_by": d.rejected_by,
+        "payload_sha256": _sha(d.payload),
+        "args_sha256": d.args_sha256,
+        "redacted": d.redacted,
+        "trace_id": d.trace_id,
+        "created_at": d.created_at,
+        "decided_at": d.decided_at,
+    }
+
+
 def durable_mode() -> str:
     mode = os.getenv("AGENTOPS_GUARD_DURABLE", "auto").strip().lower()
     if mode in {"off", "false", "0", "no", "memory"}:
@@ -439,6 +478,27 @@ class GuardDecisionStore:
         self._persistent: Optional[PersistentDecisionStore] = None
         self._init_lock = threading.Lock()
         self._init_attempted = False
+        # Last state written to the audit chain per decision, so a save logs only changes.
+        self._audited: "OrderedDict[str, tuple]" = OrderedDict()
+        self._audited_lock = threading.Lock()
+
+    def _note_state(self, d: Decision) -> Optional[tuple]:
+        """Remember d's state; returns the previous one (None if unknown)."""
+        state = _audit_state(d)
+        with self._audited_lock:
+            prev = self._audited.pop(d.decision_id, None)
+            self._audited[d.decision_id] = state
+            while len(self._audited) > 10_000:
+                self._audited.popitem(last=False)
+        return prev
+
+    def _chain(self, event_type: str, d: Decision, extra: Optional[dict[str, Any]] = None) -> None:
+        from app.audit import chain
+
+        body = audit_body(d)
+        if extra:
+            body.update(extra)
+        chain.append(d.tenant_id, event_type, d.decision_id, body)
 
     def _ensure_persistent(self) -> Optional[PersistentDecisionStore]:
         mode = durable_mode()
@@ -480,6 +540,10 @@ class GuardDecisionStore:
         persistent = self._ensure_persistent()
         if persistent is not None:
             persistent.upsert(decision)
+        from app.audit import chain
+
+        self._note_state(decision)
+        self._chain(chain.DECISION_CREATED, decision)
         try:
             from app.usage.meter import month_summary, record_decision
 
@@ -511,6 +575,8 @@ class GuardDecisionStore:
         if fresh is None:
             return self._memory.get(decision_id, tenant_id=tenant_id)
         self._memory.save(fresh)
+        # Changes made on another server were logged there.
+        self._note_state(fresh)
         return fresh
 
     def update(self, decision_id: str, **changes: Any) -> Optional[Decision]:
@@ -534,6 +600,11 @@ class GuardDecisionStore:
         persistent = self._ensure_persistent()
         if persistent is not None:
             persistent.upsert(decision)
+        prev = self._note_state(decision)
+        if prev != _audit_state(decision):
+            from app.audit import chain
+
+            self._chain(chain.DECISION_UPDATED, decision)
         return decision
 
     def set_result_once(
@@ -553,8 +624,30 @@ class GuardDecisionStore:
             stored_decision, stored = persistent.set_result_once(tid, decision_id, result)
             if stored_decision is not None:
                 self._memory.save(stored_decision)
+            self._chain_result(stored_decision, stored, result)
             return stored_decision, stored
-        return self._memory.set_result_once(decision_id, result)
+        stored_decision, stored = self._memory.set_result_once(decision_id, result)
+        self._chain_result(stored_decision, stored, result)
+        return stored_decision, stored
+
+    def _chain_result(self, d: Optional[Decision], stored: bool, result: dict[str, Any]) -> None:
+        if d is None or not stored:
+            return
+        from app.audit import chain
+
+        chain.append(
+            d.tenant_id,
+            chain.DECISION_RESULT,
+            d.decision_id,
+            {
+                "decision_id": d.decision_id,
+                "status": result.get("status"),
+                "duration_ms": result.get("duration_ms"),
+                "reported_at": result.get("reported_at"),
+                "output_sha256": _sha(result.get("output")),
+                "error_sha256": _sha(result.get("error")),
+            },
+        )
 
     def recent(self, tenant_id: Optional[str] = None, limit: int = 50) -> list[Decision]:
         capped = max(1, min(limit, 500))
@@ -596,6 +689,8 @@ class GuardDecisionStore:
 
     def clear(self) -> None:
         self._memory.clear()
+        with self._audited_lock:
+            self._audited.clear()
 
 
 STORE = GuardDecisionStore()

@@ -629,6 +629,89 @@ def grant_jwks() -> dict[str, Any]:
 
 
 # ----------------------------------------------------------------------
+# Tamper-evident audit log (app/audit/chain.py)
+# ----------------------------------------------------------------------
+class AuditVerifyRequest(BaseModel):
+    # A checkpoint saved earlier from GET .../audit/checkpoint. With it, entries removed
+    # from the end of the chain, or a rewritten chain, are caught too.
+    checkpoint: Optional[dict[str, Any]] = None
+
+
+def _audit_entries(tenant_id: str, after_seq: int, limit: int) -> dict[str, Any]:
+    from app.audit import chain
+
+    items = chain.entries(tenant_id, after_seq, limit)
+    return {
+        "tenant_id": tenant_id,
+        "entries": [e.public() for e in items],
+        "next_after_seq": items[-1].seq if len(items) == limit else None,
+    }
+
+
+@router.get("/audit/entries", summary="Hash-chained audit entries for this API key's tenant")
+def audit_entries(
+    after_seq: int = Query(default=0, ge=0),
+    limit: int = Query(default=100, ge=1, le=1000),
+    key: ApiKey = Depends(require_api_key),
+) -> dict[str, Any]:
+    return _audit_entries(key.tenant_id, after_seq, limit)
+
+
+@router.get("/audit/checkpoint", summary="Signed head of the audit chain: store it outside AgentOps")
+def audit_checkpoint(key: ApiKey = Depends(require_api_key)) -> dict[str, Any]:
+    from app.audit import chain
+
+    return chain.checkpoint(key.tenant_id)
+
+
+@router.get("/audit/verify", summary="Check that no audit entry was edited, removed or reordered")
+def audit_verify(key: ApiKey = Depends(require_api_key)) -> dict[str, Any]:
+    from app.audit import chain
+
+    return chain.verify(key.tenant_id)
+
+
+@router.post("/audit/verify", summary="Check the audit chain against a saved checkpoint")
+def audit_verify_checkpoint(body: AuditVerifyRequest, key: ApiKey = Depends(require_api_key)) -> dict[str, Any]:
+    from app.audit import chain
+
+    return chain.verify(key.tenant_id, body.checkpoint)
+
+
+def _console_tenant(request: Request) -> str:
+    tenant_id = current_tenant_id(request)
+    if not tenant_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Sign in with an account bound to a tenant to see its audit log.",
+        )
+    return tenant_id
+
+
+@console_router.get("/audit/entries", summary="Audit chain entries for the signed-in tenant")
+def console_audit_entries(
+    request: Request,
+    after_seq: int = Query(default=0, ge=0),
+    limit: int = Query(default=100, ge=1, le=1000),
+) -> dict[str, Any]:
+    return _audit_entries(_console_tenant(request), after_seq, limit)
+
+
+@console_router.get("/audit/checkpoint", summary="Signed head of the signed-in tenant's audit chain")
+def console_audit_checkpoint(request: Request) -> dict[str, Any]:
+    from app.audit import chain
+
+    return chain.checkpoint(_console_tenant(request))
+
+
+@console_router.post("/audit/verify", summary="Verify the signed-in tenant's audit chain")
+def console_audit_verify(body: AuditVerifyRequest, request: Request) -> dict[str, Any]:
+    from app.audit import chain
+
+    return chain.verify(_console_tenant(request), body.checkpoint)
+
+
+# ----------------------------------------------------------------------
 # Dashboard views (operator sign-in, like the rest of the console).
 # ----------------------------------------------------------------------
 @console_router.get("/activity", summary="Recent guard decisions (scoped to the signed-in tenant when set)")

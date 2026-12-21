@@ -368,6 +368,52 @@ service, never with the agent.
   replays while the grant is valid. Argument binding needs the service to rebuild the same
   argument object the agent sent to the guard.
 
+### Tamper-evident audit log and signed approvals
+
+Every guard decision, status change, reported result, approval signature and rejection is
+appended to a per-tenant **hash chain** (table `audit_chain`, migration `e2e5021`). Each entry's
+SHA-256 covers the previous entry's hash, so editing, deleting or reordering any past entry
+breaks every later link.
+
+- **The database writes the links, not the app.** The runtime role cannot touch the table; it
+  can only call `fn_audit_append`, which takes a per-tenant lock, picks the sequence number and
+  previous hash itself and computes the hash. Triggers refuse `UPDATE`, `DELETE` and `TRUNCATE`
+  even for the table owner. Someone who disables the triggers can still change rows, and then
+  verification shows it.
+- **Check it:** `GET /api/v1/guard/audit/verify` (API key) or `POST /api/v1/guard/console/audit/verify`
+  (signed-in admin) recomputes every hash and reports the first broken entry. It also re-checks
+  every approval signature in the chain.
+- **Cut-off or rewritten history** is caught with a checkpoint: `GET /api/v1/guard/audit/checkpoint`
+  returns the head hash signed by the server. Save it somewhere the database admins can't
+  change (a ticket, an object store with retention, your own log), and later send it back with
+  `POST /api/v1/guard/audit/verify {"checkpoint": {...}}`.
+- **Verify without trusting AgentOps:** `python scripts/verify_audit_chain.py --url ... --key ...
+  --checkpoint saved.json` downloads `GET /api/v1/guard/audit/entries` and recomputes everything
+  locally. The hash format is documented in `app/audit/chain.py`.
+- Payload text and results are recorded as SHA-256 hashes, not copied into the chain.
+
+**Approval signatures.** Before, a reviewer's "signature" was a fixed string. Now each approval
+records a signed statement covering exactly what was approved: approval id, tenant, tool,
+risk tier, the SHA-256 of the arguments, the single-use nonce and the reviewer.
+
+1. **Server attestation (always on).** The server signs that statement, plus the channel
+   (console or Slack) and the time, with `AGENTOPS_GRANT_SIGNING_KEY` (Ed25519). Anyone can verify
+   it against `GET /.well-known/jwks.json`. Without that key it falls back to HMAC with
+   `AGENTOPS_APPROVAL_SECRET`, which only the server can verify. Set the grant key in production.
+2. **Reviewer keys (optional).** These make an approval impossible for anyone else, including
+   the server, to forge. `python scripts/reviewer_sign.py keygen --out alice.pem --reviewer alice`
+   makes a key pair on the reviewer's machine. Put the printed public key in
+   `AGENTOPS_REVIEWER_KEYS` (`{"alice": "<public key>"}`). Alice then gets the exact text from
+   `GET /api/v1/live/approvals/{id}/signing-payload`, signs it with
+   `scripts/reviewer_sign.py sign --key alice.pem --payload-b64 ...`, and sends
+   `{"signature": "..."}` to `.../sign`. A reviewer with a key can't approve without a valid
+   signature for that exact request. With `AGENTOPS_REVIEWER_KEYS_REQUIRED=true`, reviewers
+   without a key can't approve at all, and that includes the Slack buttons.
+
+Limits: with no database (memory mode), the chain lives only in that process and is lost on
+restart. If the audit store is down, the guard keeps answering, and the missed entries are
+logged and counted (`append_failures_this_process` in the verify report), not queued.
+
 ### Slack approvals
 
 Risky actions can be approved or rejected straight from Slack. Each pending decision is posted

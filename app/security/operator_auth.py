@@ -32,6 +32,7 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import os
 import secrets
 import threading
@@ -153,39 +154,47 @@ _DUMMY_HASH = hash_password(secrets.token_urlsafe(24))
 
 
 # ----------------------------------------------------------------- login throttling
-_FAILURES: Dict[str, List[float]] = {}
-_FAIL_LOCK = threading.Lock()
+# Counted in app/shared_state.py: in Postgres when configured, so a lockout holds on
+# every API server, not just the one that saw the failures.
+_THROTTLE_KEYS: set[str] = set()
+_THROTTLE_LOCK = threading.Lock()
 
 
-def _recent_failures(key: str, now: float) -> List[float]:
-    stamps = [t for t in _FAILURES.get(key, []) if now - t < LOCKOUT_SECONDS]
-    if stamps:
-        _FAILURES[key] = stamps
-    else:
-        _FAILURES.pop(key, None)
-    return stamps
+def _throttle_key(key: str) -> str:
+    with _THROTTLE_LOCK:
+        _THROTTLE_KEYS.add(key)
+    return f"login:{key}"
 
 
 def _locked_out(key: str) -> bool:
-    with _FAIL_LOCK:
-        return len(_recent_failures(key, time.time())) >= MAX_FAILURES
+    from app import shared_state
+
+    hit = shared_state.hit(_throttle_key(key), LOCKOUT_SECONDS, record=False)
+    # Round up so failures that straddle a window boundary still count in full.
+    return math.ceil(hit.estimate - 1e-9) >= MAX_FAILURES
 
 
 def _record_failure(key: str) -> None:
-    with _FAIL_LOCK:
-        now = time.time()
-        _FAILURES[key] = _recent_failures(key, now) + [now]
+    from app import shared_state
+
+    shared_state.hit(_throttle_key(key), LOCKOUT_SECONDS)
 
 
 def _clear_failures(key: str) -> None:
-    with _FAIL_LOCK:
-        _FAILURES.pop(key, None)
+    from app import shared_state
+
+    shared_state.clear(_throttle_key(key))
 
 
 def reset_login_throttle() -> None:
     """Tests only."""
-    with _FAIL_LOCK:
-        _FAILURES.clear()
+    with _THROTTLE_LOCK:
+        keys = list(_THROTTLE_KEYS)
+        _THROTTLE_KEYS.clear()
+    from app import shared_state
+
+    for key in keys:
+        shared_state.clear(f"login:{key}")
 
 
 # ----------------------------------------------------------------- sessions

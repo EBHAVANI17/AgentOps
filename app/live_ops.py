@@ -206,6 +206,36 @@ def _hydrate_pending_from_db(approval_id: str) -> Optional[Dict[str, Any]]:
     return pending
 
 
+def _still_pending_in_db(approval_id: str) -> Optional[bool]:
+    """Ask the shared store whether a paused run is still waiting (None = no store or it failed).
+
+    Another API server may have approved, rejected or expired it since this process
+    cached it. When it is no longer waiting, the cached copy is dropped.
+    """
+    if not _shared_pending_plane():
+        return None
+    from app.approvals.durable import get_pending_store
+
+    store = get_pending_store()
+    if store is None:
+        return None
+    try:
+        row = store.get_by_id(approval_id)
+    except Exception:  # noqa: BLE001 — answer from memory if the database is unreachable
+        _log.warning("durable pending lookup failed for %s", approval_id, exc_info=True)
+        return None
+    waiting = row is not None and str(row.get("status")) == "PENDING"
+    if waiting:
+        expires = row.get("expires_at")
+        if isinstance(expires, datetime):
+            exp = expires if expires.tzinfo else expires.replace(tzinfo=timezone.utc)
+            waiting = exp > datetime.now(timezone.utc)
+    if not waiting:
+        with _PENDING_LOCK:
+            _PENDING_RUNS.pop(approval_id, None)
+    return waiting
+
+
 def _purge_expired_pending(now: Optional[float] = None) -> List[str]:
     """Drop approval-paused runs nobody signed within the TTL (prevents unbounded growth)."""
     cutoff = (now if now is not None else time.monotonic()) - PENDING_APPROVAL_TTL_SECONDS
@@ -1291,6 +1321,13 @@ def sign_approval(approval_id: str, body: ApprovalSignRequest, request: Request)
     return sign_pending(approval_id, body.approver_id, body.signature, tenant_id=current_tenant_id(request))
 
 
+def _drop_stale_pending(approval_id: str, durable: Any) -> None:
+    """Another server already resolved this approval: forget this process's copy."""
+    if durable is not None:
+        with _PENDING_LOCK:
+            _PENDING_RUNS.pop(approval_id, None)
+
+
 def sign_pending(
     approval_id: str,
     approver_id: str,
@@ -1338,8 +1375,11 @@ def sign_pending(
                 signature=signature,
             )
     except KeyError as exc:
+        _drop_stale_pending(approval_id, durable)
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Pending approval run not found.") from exc
     except ValueError as exc:
+        if str(exc).startswith("Approval is no longer pending"):
+            _drop_stale_pending(approval_id, durable)
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
     approvers = list(updated.signatures.keys())
@@ -1438,6 +1478,9 @@ def add_run_listener(listener: Callable[[LiveRunResponse], None]) -> None:
 
 
 def pending_approval_exists(approval_id: str) -> bool:
+    shared = _still_pending_in_db(approval_id)
+    if shared is False:
+        return False
     with _PENDING_LOCK:
         if approval_id in _PENDING_RUNS:
             return True
@@ -1467,9 +1510,21 @@ def list_pending_approvals(request: Request) -> Dict[str, Any]:
                     if scope_tenant
                     else store.list_pending(None, 200)
                 )
+                listed = {str(row["approval_id"]) for row in rows}
+                with _PENDING_LOCK:
+                    cached = [
+                        a
+                        for a, p in _PENDING_RUNS.items()
+                        if a not in listed and (scope_tenant is None or p["req"].tenant_id == scope_tenant)
+                    ]
+                for approval_id in cached:
+                    # Resolved or expired on another server? Then drop it from this inbox.
+                    _still_pending_in_db(approval_id)
                 for row in rows:
                     approval_id = str(row["approval_id"])
                     if approval_id in _PENDING_RUNS:
+                        # Refresh signatures collected on other servers.
+                        hydrate_quorum_service(_APPROVAL_SERVICE, row)
                         continue
                     snap = row.get("snapshot") or {}
                     if isinstance(snap, str):
@@ -1567,8 +1622,11 @@ def reject_pending(
         else:
             _APPROVAL_SERVICE.reject(UUID(approval_id), approver)
     except KeyError as exc:
+        _drop_stale_pending(approval_id, durable)
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Pending approval run not found.") from exc
     except ValueError as exc:
+        if str(exc).startswith("Approval is no longer pending"):
+            _drop_stale_pending(approval_id, durable)
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     with _PENDING_LOCK:
         _PENDING_RUNS.pop(approval_id, None)

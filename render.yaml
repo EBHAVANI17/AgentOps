@@ -17,6 +17,9 @@ services:
         value: "true"
       - key: AGENTOPS_DASHBOARD_SESSION_SECRET
         generateValue: true
+      # Same value on every server, so approval tokens survive restarts and scaling out.
+      - key: AGENTOPS_APPROVAL_SECRET
+        generateValue: true
       - key: DATABASE_URL
         sync: false
       # Error tracking: paste the DSN from your Sentry project. Empty = off.

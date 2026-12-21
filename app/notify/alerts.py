@@ -5,6 +5,9 @@ Rules (comma-separated AGENTOPS_ALERT_RULES, default all):
   usage       — plan soft-limit transitions (warn / grace / over)
   deny_burst  — many deny decisions in a short window for one tenant
   billing     — Stripe checkout/subscription webhook outcomes
+
+Dedupe marks, deny counts and the last usage state live in app/shared_state.py:
+in Postgres when configured, so several API servers send one alert, not one each.
 """
 
 from __future__ import annotations
@@ -12,19 +15,33 @@ from __future__ import annotations
 import logging
 import os
 import threading
-import time
-from collections import deque
 from typing import Any, Optional
 
 import httpx
 
+from app import shared_state
+
 logger = logging.getLogger("agentops.notify.alerts")
 
-_LAST_SENT: dict[str, float] = {}
-_USAGE_STATE: dict[str, str] = {}
-_DENY_EVENTS: dict[str, deque[float]] = {}
-_LOCK = threading.Lock()
 _DEDUP_SECONDS = 300.0
+_USAGE_STATE_SECONDS = 40 * 86_400  # longer than a billing month
+_SEEN_USAGE_STATE: dict[str, str] = {}
+_SEEN_LOCK = threading.Lock()
+# Shared keys this process wrote, so the test helper can clear them (flags vs counters).
+_TOUCHED_FLAGS: set[str] = set()
+_TOUCHED_COUNTERS: set[str] = set()
+
+
+def _flag(key: str) -> str:
+    with _SEEN_LOCK:
+        _TOUCHED_FLAGS.add(key)
+    return key
+
+
+def _counter(key: str) -> str:
+    with _SEEN_LOCK:
+        _TOUCHED_COUNTERS.add(key)
+    return key
 _DEFAULT_RULES = ("status", "usage", "deny_burst", "billing")
 
 
@@ -73,14 +90,8 @@ def send_alert(
     dedupe_key: Optional[str] = None,
 ) -> dict[str, Any]:
     key = dedupe_key or f"{severity}:{title}"
-    now = time.monotonic()
-    with _LOCK:
-        last = _LAST_SENT.get(key)
-        # monotonic() starts near boot, so a 0.0 default would drop every alert
-        # in a freshly started container's first _DEDUP_SECONDS.
-        if last is not None and now - last < _DEDUP_SECONDS:
-            return {"status": "deduped"}
-        _LAST_SENT[key] = now
+    if not shared_state.claim(_flag(f"alert:{key}"), _DEDUP_SECONDS):
+        return {"status": "deduped"}
 
     url = webhook_url()
     if not url:
@@ -129,17 +140,16 @@ def maybe_alert_usage(summary: Any) -> Optional[dict[str, Any]]:
         return None
     tenant_id = str(getattr(summary, "tenant_id", "") or "")
     state = str(getattr(summary, "state", "ok") or "ok")
-    if not tenant_id or state == "ok":
-        with _LOCK:
-            if tenant_id and _USAGE_STATE.get(tenant_id) != "ok":
-                _USAGE_STATE[tenant_id] = "ok"
+    if not tenant_id:
         return None
-
-    with _LOCK:
-        prev = _USAGE_STATE.get(tenant_id, "ok")
-        if prev == state:
+    # Every decision calls this; only touch the shared store when this server sees a change.
+    with _SEEN_LOCK:
+        if _SEEN_USAGE_STATE.get(tenant_id) == state:
             return None
-        _USAGE_STATE[tenant_id] = state
+        _SEEN_USAGE_STATE[tenant_id] = state
+    prev = shared_state.swap(_flag(f"usage-state:{tenant_id}"), state, _USAGE_STATE_SECONDS) or "ok"
+    if state == "ok" or prev == state:
+        return None
 
     severity = {"warn": "warning", "grace": "warning", "over": "error"}.get(state, "warning")
     used = getattr(summary, "decisions", None)
@@ -170,19 +180,12 @@ def maybe_alert_deny_burst(tenant_id: str, *, status: str) -> Optional[dict[str,
     if not tenant_id or (status or "").strip().lower() != "deny":
         return None
 
-    now = time.monotonic()
     window = deny_burst_window_seconds()
     threshold = deny_burst_threshold()
-    with _LOCK:
-        q = _DENY_EVENTS.setdefault(tenant_id, deque())
-        q.append(now)
-        while q and (now - q[0]) > window:
-            q.popleft()
-        count = len(q)
-        if count < threshold:
-            return None
-        # Collapse further fires in this window via send_alert dedupe.
-        burst_count = count
+    burst_count = int(round(shared_state.hit(_counter(f"deny-burst:{tenant_id}"), window).estimate))
+    if burst_count < threshold:
+        return None
+    # Further fires in this window collapse via send_alert dedupe.
 
     return send_alert(
         f"Deny burst: {tenant_id}",
@@ -224,8 +227,13 @@ def maybe_alert_billing(event_type: str, detail: Optional[dict[str, Any]] = None
 
 
 def clear_alert_state() -> None:
-    """Test helper: reset dedupe / usage / deny-burst memory."""
-    with _LOCK:
-        _LAST_SENT.clear()
-        _USAGE_STATE.clear()
-        _DENY_EVENTS.clear()
+    """Test helper: reset dedupe / usage / deny-burst state written by this process."""
+    with _SEEN_LOCK:
+        _SEEN_USAGE_STATE.clear()
+        flags, counters = list(_TOUCHED_FLAGS), list(_TOUCHED_COUNTERS)
+        _TOUCHED_FLAGS.clear()
+        _TOUCHED_COUNTERS.clear()
+    for key in flags:
+        shared_state.take(key)
+    for key in counters:
+        shared_state.clear(key)

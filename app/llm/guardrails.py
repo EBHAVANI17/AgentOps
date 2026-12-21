@@ -21,6 +21,7 @@ __all__ = [
     "PromptInjectionDetected",
     "PROMPT_INJECTION_PATTERNS",
     "scan_prompt_injection",
+    "scan_prompt_injection_keywords",
     "scrub_text",
     "scrub_data",
     "validate_model_output",
@@ -52,8 +53,8 @@ class PromptInjectionDetected(Exception):
     """Raised when heuristic prompt-injection patterns are found."""
 
 
-def scan_prompt_injection(text: str) -> list[str]:
-    """Return matched injection indicators (empty if clean)."""
+def scan_prompt_injection_keywords(text: str) -> list[str]:
+    """The original keyword list (kept for comparison in scripts/injection_benchmark.py)."""
     if not isinstance(text, str) or not text:
         return []
     hits: list[str] = []
@@ -62,6 +63,20 @@ def scan_prompt_injection(text: str) -> list[str]:
         if m:
             hits.append(m.group(0))
     return hits
+
+
+def scan_prompt_injection(text: str) -> list[str]:
+    """Return matched injection indicators (empty if clean).
+
+    Uses app.guard.injection (normalisation + weighted signals), which catches far more
+    attacks than the keyword list with fewer false alarms; see benchmarks/injection/.
+    """
+    from app.guard.injection import DEFAULT_THRESHOLD, detect
+
+    finding = detect(text) if isinstance(text, str) else None
+    if finding is None or not finding.flagged(DEFAULT_THRESHOLD):
+        return []
+    return finding.matches or ["prompt injection"]
 
 
 def scrub_text(text: str) -> str:

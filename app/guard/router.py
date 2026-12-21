@@ -25,6 +25,9 @@ Server-side policy (cannot be weakened by the client):
   AGENTOPS_GUARD_PII_MODE          what to do with personal data found in a check: off, redact
                                    (default: allow and mask it in the audit log), approval or
                                    block (app/guard/pii.py); also _PII_KINDS, _PII_ALLOW_ACTIONS
+  AGENTOPS_GUARD_INJECTION_MODE    prompt injection found in a check: off, flag (default: record
+                                   only), approval or block (app/guard/injection.py); also
+                                   _INJECTION_THRESHOLD, _INJECTION_ALLOW_ACTIONS, _INJECTION_SHADOW
 Tenant and roles come from the API key (see app/guard/api_keys.py).
 """
 
@@ -57,7 +60,7 @@ from app.guard.arg_rules import (
     evaluate,
     normalize_args,
 )
-from app.guard import grants, pii
+from app.guard import grants, injection, pii
 from app.guard.policy_store import get_tenant_policy, upsert_tenant_policy
 from app.guard.store import ALLOW, DENY, EXPIRED, PENDING, STORE, Decision, age_seconds
 from app.integrations import slack
@@ -280,8 +283,20 @@ def check(body: GuardCheckRequest, request: Request, key: ApiKey = Depends(requi
         checked_args,
         config_error=policy.arg_rules_error,
     )
-    # What shadow rules and a shadow PII setting would have done. Recorded, never enforced.
-    shadow_tags = [*rule_outcome.shadow_violations(), *pii_outcome.shadow_violations()]
+    # Prompt injection carried into the action (e.g. from a poisoned email or web page).
+    injection_policy, injection_error = injection.env_policy()
+    injection_outcome = injection.check(
+        injection_policy,
+        body.action,
+        [body.payload, body.resource, *pii.flatten(body.args)],
+        config_error=injection_error,
+    )
+    # What shadow rules and shadow PII / injection settings would have done. Recorded, never enforced.
+    shadow_tags = [
+        *rule_outcome.shadow_violations(),
+        *pii_outcome.shadow_violations(),
+        *injection_outcome.shadow_violations(),
+    ]
     if rule_outcome.deny:
         decision = Decision(
             decision_id=f"ar-{uuid.uuid4().hex}",
@@ -320,6 +335,27 @@ def check(body: GuardCheckRequest, request: Request, key: ApiKey = Depends(requi
             decided_at=datetime.now(timezone.utc).isoformat(),
             blocked_by="pii",
             violations=[*pii_outcome.violations(), *shadow_tags],
+        )
+        STORE.add(decision)
+        return decision.public()
+
+    if injection_outcome.deny:
+        decision = Decision(
+            decision_id=f"inj-{uuid.uuid4().hex}",
+            tenant_id=key.tenant_id,
+            key_label=key.label,
+            agent_id=body.agent_id,
+            source=body.source,
+            action=body.action,
+            resource=scrubbed_resource,
+            payload=payload,
+            redacted=payload != body.payload,
+            status=DENY,
+            reason=injection_outcome.reason(),
+            trace_id=uuid.uuid4().hex,
+            decided_at=datetime.now(timezone.utc).isoformat(),
+            blocked_by="injection",
+            violations=[*injection_outcome.violations(), *pii_outcome.violations(), *shadow_tags],
         )
         STORE.add(decision)
         return decision.public()
@@ -375,6 +411,7 @@ def check(body: GuardCheckRequest, request: Request, key: ApiKey = Depends(requi
         require_approval=body.risk == "high"
         or rule_outcome.require_approval
         or pii_outcome.require_approval
+        or injection_outcome.require_approval
         or (dm_advice.force_approval if dm_advice is not None else False),
     )
     resp = live_ops.run_pipeline(req, _runtime(key.tenant_id))
@@ -403,6 +440,9 @@ def check(body: GuardCheckRequest, request: Request, key: ApiKey = Depends(requi
         decision.violations = [*decision.violations, *pii_outcome.violations()]
         if pii_outcome.require_approval and decision.status == PENDING:
             decision.reason = f"{decision.reason} {pii_outcome.reason()}".strip()
+    if injection_outcome.found:
+        decision.violations = [*decision.violations, *injection_outcome.violations()]
+        decision.reason = f"{decision.reason} {injection_outcome.reason()}".strip()
     if shadow_tags:
         decision.violations = [*decision.violations, *shadow_tags]
     STORE.add(decision)
@@ -856,6 +896,32 @@ def console_put_policy(body: ConsolePolicyUpdate, request: Request) -> dict[str,
     except (ArgRuleError, pii.PiiPolicyError) as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     return _policy_out(tenant_id, policy)
+
+
+class ConsoleInjectionTest(BaseModel):
+    text: str = Field(min_length=1, max_length=MAX_PAYLOAD)
+
+
+@console_router.post("/policy/injection/test", summary="Score sample text for prompt injection")
+def console_test_injection(body: ConsoleInjectionTest, request: Request) -> dict[str, Any]:
+    """Dry run of the prompt-injection detector. Saves and records nothing."""
+    _require_console_admin(request)
+    policy, error = injection.env_policy()
+    finding = injection.detect(body.text)
+    flagged = finding.flagged(policy.threshold)
+    return {
+        "score": finding.score,
+        "threshold": policy.threshold,
+        "flagged": flagged,
+        "categories": {c: injection.CATEGORY_LABELS[c] for c in finding.categories},
+        "decoded": finding.decoded,
+        "mode": policy.mode,
+        "policy_error": error,
+        "would": (
+            "none" if not flagged or policy.mode == "off"
+            else {"flag": "record", "approval": "require approval", "block": "deny"}[policy.mode]
+        ),
+    }
 
 
 @console_router.post("/policy/pii/test", summary="Try the PII policy against sample text")

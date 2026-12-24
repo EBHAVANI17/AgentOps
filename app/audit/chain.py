@@ -51,6 +51,12 @@ DECISION_RESULT = "decision.result"
 APPROVAL_SIGNED = "approval.signed"
 APPROVAL_APPROVED = "approval.approved"
 APPROVAL_REJECTED = "approval.rejected"
+RUN_CREATED = "run.created"
+RUN_PLAN_SUBMITTED = "run.plan_submitted"
+RUN_PLAN_APPROVED = "run.plan_approved"
+RUN_PLAN_REJECTED = "run.plan_rejected"
+RUN_STOPPED = "run.stopped"
+RUN_FINISHED = "run.finished"
 
 
 @dataclass(frozen=True)

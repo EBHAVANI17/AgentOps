@@ -61,6 +61,8 @@ class Decision:
     result: Optional[dict[str, Any]] = None
     # SHA-256 of the canonical arguments checked; action grants are bound to it.
     args_sha256: Optional[str] = None
+    # The agent run (app/guard/runs.py) this check belonged to, if any.
+    run_id: Optional[str] = None
 
     def public(self) -> dict[str, Any]:
         data = asdict(self)
@@ -229,6 +231,7 @@ def _row_to_decision(row: Any) -> Decision:
         violations=_list(mapping.get("violations")),
         result=result if isinstance(result, dict) else None,
         args_sha256=(str(mapping["args_sha256"]) if mapping.get("args_sha256") else None),
+        run_id=(str(mapping["run_id"]) if mapping.get("run_id") else None),
     )
 
 
@@ -268,6 +271,7 @@ class PersistentDecisionStore:
             "violations": json.dumps(list(decision.violations)),
             "result": json.dumps(decision.result) if decision.result is not None else None,
             "args_sha256": decision.args_sha256,
+            "run_id": decision.run_id,
         }
         sql = sa.text(
             """
@@ -275,12 +279,12 @@ class PersistentDecisionStore:
                 decision_id, tenant_id, key_label, agent_id, source, action, resource,
                 payload, redacted, status, reason, trace_id, created_at, decided_at,
                 approval_id, required_quorum, approvers, rejected_by, blocked_by,
-                violations, result, args_sha256
+                violations, result, args_sha256, run_id
             ) VALUES (
                 :id, :t, :label, :agent, :source, :action, :resource,
                 :payload, :redacted, :status, :reason, :trace, :created, :decided,
                 :approval, :quorum, CAST(:approvers AS jsonb), :rejected, :blocked,
-                CAST(:violations AS jsonb), CAST(:result AS jsonb), :args_sha256
+                CAST(:violations AS jsonb), CAST(:result AS jsonb), :args_sha256, :run_id
             )
             ON CONFLICT (decision_id) DO UPDATE SET
                 key_label = EXCLUDED.key_label,
@@ -301,7 +305,8 @@ class PersistentDecisionStore:
                 blocked_by = EXCLUDED.blocked_by,
                 violations = EXCLUDED.violations,
                 result = COALESCE(public.guard_decisions.result, EXCLUDED.result),
-                args_sha256 = COALESCE(public.guard_decisions.args_sha256, EXCLUDED.args_sha256)
+                args_sha256 = COALESCE(public.guard_decisions.args_sha256, EXCLUDED.args_sha256),
+                run_id = COALESCE(public.guard_decisions.run_id, EXCLUDED.run_id)
             """
         )
         with tenant_session(decision.tenant_id, session_factory=self._session_factory) as session:
@@ -447,6 +452,7 @@ def audit_body(d: Decision) -> dict[str, Any]:
         "args_sha256": d.args_sha256,
         "redacted": d.redacted,
         "trace_id": d.trace_id,
+        "run_id": d.run_id,
         "created_at": d.created_at,
         "decided_at": d.decided_at,
     }

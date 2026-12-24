@@ -368,6 +368,56 @@ service, never with the agent.
   replays while the grant is valid. Argument binding needs the service to rebuild the same
   argument object the agent sent to the guard.
 
+### Agent runs: limits, loops, plans and sub-agents
+
+On its own, each guard check stands alone. An agent loop (ReAct, plan-and-execute, a
+supervisor with sub-agents) makes many checks, and the run as a whole can go wrong even
+when each step looks fine. Start a run and send its `run_id` with every check:
+
+```python
+run = guard.start_run("Fix the checkout outage", max_steps=40, allowed_actions=["k8s:*", "pagerduty:"])
+run.submit_plan([{"action": "k8s:restart", "resource": "deploy://checkout", "max_times": 1}])
+run.wait_for_plan()                         # reviewers approve once, in the console
+run.authorize("k8s:restart", "deploy://checkout", risk="high")   # covered by the plan: no new approval
+logs = run.delegate("log-reader", allowed_actions=["k8s:logs"])  # a sub-agent with a narrower scope
+logs.authorize("k8s:logs", "pod://checkout-1")
+run.finish_run()
+```
+
+TypeScript: `guard.startRun({...})`, `run.delegate(...)`, `run.submitPlan([...])`, `run.finishRun()`.
+HTTP: `POST /api/v1/guard/runs`, then `run_id` on `POST /api/v1/guard/check`.
+
+- **Limits per run:** steps, tokens (`estimated_tokens`) and wall-clock time. Steps and tokens
+  used by a sub-agent also count against every run above it. Parallel checks in one run are
+  counted exactly, because each check locks the run.
+- **Loop detection:** the same call (action, resource and arguments) more than `max_repeats`
+  times in one run is denied (`run:loop`).
+- **Scope:** `allowed_actions` patterns (`crm:lookup`, `crm:` or `crm:*`, `*`). A sub-agent run
+  inherits its parent's scope and may only narrow it. Its budget is capped at what the parent has
+  left. Delegation depth is limited (`AGENTOPS_RUN_MAX_DEPTH`, default 4).
+- **Plans:** the agent submits its plan (actions, optional resource, how many times each).
+  Reviewers approve it once (`AGENTOPS_RUN_PLAN_QUORUM`, default 2, never an agent in the run),
+  with the same signatures as action approvals, reviewer keys included.
+  - Steps inside the approved plan skip the approval that risk or approval prefixes would ask
+    for. Their decisions name the plan's reviewers, so action grants still work.
+  - Anything outside the plan, or past its `max_times`, waits for a reviewer.
+  - Deny prefixes, argument rules, personal data, prompt injection and decision models still
+    apply inside a plan.
+  - With `require_plan`, nothing runs until the plan is approved.
+- **Kill switch:** `POST /api/v1/guard/console/runs/{id}/stop` blocks the run and every run
+  delegated from it.
+- **Console:** `GET /api/v1/guard/console/runs`, `.../runs/{id}` (the run with its sub-agent
+  runs), `.../plan/approve`, `.../plan/reject`, `.../plan/signing-payload`.
+- **Audit:** run creation, plans, approvals, rejections, stops and finishes go into the
+  tamper-evident audit chain, and every decision records its `run_id`.
+- **Setup:** needs migration `e2e5022`. Defaults: `AGENTOPS_RUN_MAX_STEPS` (50),
+  `AGENTOPS_RUN_MAX_TOKENS` (200000), `AGENTOPS_RUN_MAX_SECONDS` (3600),
+  `AGENTOPS_RUN_MAX_REPEATS` (3).
+
+Limits: runs are opt-in, so an agent that sends no `run_id` is checked step by step as before.
+Token counts are what the agent reports, not measured. The dashboard has no runs page yet; use
+the console API.
+
 ### Tamper-evident audit log and signed approvals
 
 Every guard decision, status change, reported result, approval signature and rejection is

@@ -1,4 +1,4 @@
-"""Slack approvals: post pending guard decisions to Slack with Approve / Reject buttons.
+"""Slack approvals: post pending guard decisions and agent-run plans to Slack with Approve / Reject buttons.
 
 Off unless configured. Settings:
 
@@ -45,6 +45,9 @@ logger = logging.getLogger("agentops.integrations.slack")
 SLACK_API = "https://slack.com/api"
 APPROVE_ACTION = "agentops_approve"
 REJECT_ACTION = "agentops_reject"
+PLAN_APPROVE_ACTION = "agentops_plan_approve"
+PLAN_REJECT_ACTION = "agentops_plan_reject"
+MAX_PLAN_STEPS_SHOWN = 15
 MAX_SKEW_SECONDS = 300
 MAX_PAYLOAD_SHOWN = 500
 _USER_RE = re.compile(r"^[UW][A-Z0-9]{2,20}$")
@@ -291,6 +294,137 @@ def notify_resolved(decision: Any) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Agent run plans (app/guard/runs.py): approve once, in Slack too
+# ---------------------------------------------------------------------------
+def _plan_key(run: Any) -> str:
+    return f"plan:{run.tenant_id}:{run.run_id}:v{run.plan_version}"
+
+
+def _plan_value(run: Any) -> str:
+    # Echoed back by Slack (signed). The click handler re-checks tenant scope and version.
+    return f"{run.tenant_id}|{run.run_id}|{run.plan_version}"
+
+
+def _plan_blocks(run: Any) -> list[dict[str, Any]]:
+    lines = []
+    for i, step in enumerate(run.plan[:MAX_PLAN_STEPS_SHOWN], start=1):
+        where = f" on {_mrkdwn_escape(step.resource)}" if step.resource and step.resource != "*" else ""
+        lines.append(f"{i}. `{_mrkdwn_escape(step.action)}`{where} · up to {step.max_times}×")
+    if len(run.plan) > MAX_PLAN_STEPS_SHOWN:
+        lines.append(f"…and {len(run.plan) - MAX_PLAN_STEPS_SHOWN} more (see the console)")
+    fields = [
+        f"*Agent*\n`{_mrkdwn_escape(run.agent_id)}`",
+        f"*Run*\n`{_mrkdwn_escape(run.run_id)}`",
+        f"*Tenant*\n{_mrkdwn_escape(run.tenant_id)}",
+        f"*Budget*\n{run.max_steps} steps · {run.max_tokens} tokens",
+    ]
+    blocks: list[dict[str, Any]] = [{"type": "section", "fields": [{"type": "mrkdwn", "text": f} for f in fields]}]
+    if run.goal:
+        blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": f"*Goal:* {_mrkdwn_escape(run.goal)[:500]}"}})
+    blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": "\n".join(lines)[:2900]}})
+    return blocks
+
+
+def plan_message(run: Any) -> dict[str, Any]:
+    blocks: list[dict[str, Any]] = [
+        {"type": "header", "text": {"type": "plain_text", "text": "Plan approval needed"}},
+        *_plan_blocks(run),
+    ]
+    elements: list[dict[str, Any]] = []
+    if buttons_enabled():
+        elements += [
+            {"type": "button", "action_id": PLAN_APPROVE_ACTION, "style": "primary",
+             "text": {"type": "plain_text", "text": "Approve plan"}, "value": _plan_value(run)},
+            {"type": "button", "action_id": PLAN_REJECT_ACTION, "style": "danger",
+             "text": {"type": "plain_text", "text": "Reject"}, "value": _plan_value(run),
+             "confirm": {"title": {"type": "plain_text", "text": "Reject this plan?"},
+                         "text": {"type": "plain_text", "text": "The agent must submit a new plan."},
+                         "confirm": {"type": "plain_text", "text": "Reject"},
+                         "deny": {"type": "plain_text", "text": "Cancel"}}},
+        ]
+    base = os.getenv("AGENTOPS_PUBLIC_URL", "").strip().rstrip("/")
+    if base.startswith("https://"):
+        elements.append({"type": "button", "action_id": "agentops_open", "url": f"{base}/#agentruns",
+                         "text": {"type": "plain_text", "text": "Open in console"}})
+    if elements:
+        blocks.append({"type": "actions", "elements": elements})
+    approvers = sorted(getattr(run, "plan_signatures", {}) or {})
+    note = (f"{len(approvers)} of {run.plan_quorum} approvals ({_mrkdwn_escape(', '.join(approvers))})"
+            if approvers else f"Needs {run.plan_quorum} different reviewers")
+    blocks.append({"type": "context", "elements": [{"type": "mrkdwn",
+                   "text": f"{note} · steps inside the plan then run without asking again · plan v{run.plan_version}"}]})
+    return {"text": f"Plan approval needed: {run.agent_id} plans {len(run.plan)} steps", "blocks": blocks}
+
+
+def plan_resolved_message(run: Any) -> dict[str, Any]:
+    if run.plan_status == "approved":
+        title = f"Plan approved by {', '.join(sorted(run.plan_signatures)) or 'reviewers'}"
+    elif run.plan_status == "rejected":
+        title = f"Plan rejected by {run.plan_rejected_by or 'a reviewer'}"
+    else:
+        title = f"Plan {run.plan_status}"
+    blocks = [{"type": "header", "text": {"type": "plain_text", "text": title[:150]}}, *_plan_blocks(run)]
+    if run.plan_status == "rejected" and run.plan_reject_reason:
+        blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": _mrkdwn_escape(run.plan_reject_reason)[:500]}]})
+    return {"text": f"{title}: {run.agent_id} · {run.run_id}", "blocks": blocks}
+
+
+def _post_plan(run: Any) -> None:
+    channel = channel_for(run.tenant_id)
+    if not channel:
+        return
+    data = _api("chat.postMessage", {"channel": channel, **plan_message(run)})
+    if data and data.get("ts"):
+        _remember_message(_plan_key(run), str(data.get("channel") or channel), str(data.get("ts")))
+
+
+def notify_plan_pending(run: Any) -> None:
+    """Post a submitted plan to Slack. Returns at once; never raises."""
+    if posting_enabled():
+        _background(_post_plan, run)
+
+
+def _update_plan(run: Any, done: bool) -> None:
+    key = _plan_key(run)
+    where = _forget_message(key)
+    if where and not done:
+        _remember_message(key, where[0], where[1])
+    if where:
+        msg = plan_resolved_message(run) if done else plan_message(run)
+        _api("chat.update", {"channel": where[0], "ts": where[1], **msg})
+
+
+def notify_plan_changed(run: Any) -> None:
+    """Keep the Slack message in step after a console approval, rejection or partial approval."""
+    if posting_enabled():
+        _background(_update_plan, run, run.plan_status in ("approved", "rejected"))
+
+
+def _handle_plan_action(action_id: str, value: str, reviewer: "Reviewer") -> tuple[Optional[dict[str, Any]], Optional[dict[str, Any]]]:
+    from app.guard import runs
+
+    tenant_id, _, rest = value.partition("|")
+    run_id, _, version = rest.rpartition("|")
+    if not tenant_id or not run_id or not version.isdigit():
+        return None, _ephemeral("Not recorded: this button is not valid.")
+    if reviewer.tenant not in ("*", tenant_id):
+        return None, _ephemeral("Not recorded: you can't review runs of this tenant.")
+    try:
+        if action_id == PLAN_APPROVE_ACTION:
+            run = runs.approve_plan(tenant_id, run_id, reviewer.name, channel="slack", expected_version=int(version))
+        else:
+            run = runs.reject_plan(
+                tenant_id, run_id, reviewer.name, f"Rejected in Slack by {reviewer.name}.", expected_version=int(version)
+            )
+    except runs.RunError as exc:
+        return None, _ephemeral(f"Not recorded: {exc.detail}")
+    if run.plan_status in ("approved", "rejected"):
+        _forget_message(_plan_key(run))
+        return plan_resolved_message(run), None
+    return plan_message(run), None
+
+
+# ---------------------------------------------------------------------------
 # Interactivity endpoint (button clicks)
 # ---------------------------------------------------------------------------
 def verify_signature(body: bytes, timestamp: str, signature: str, *, now: Optional[float] = None) -> bool:
@@ -323,7 +457,7 @@ def handle_action(payload: dict[str, Any]) -> tuple[Optional[dict[str, Any]], Op
     actions = payload.get("actions") or []
     action = actions[0] if actions else {}
     action_id = action.get("action_id")
-    if action_id not in (APPROVE_ACTION, REJECT_ACTION):
+    if action_id not in (APPROVE_ACTION, REJECT_ACTION, PLAN_APPROVE_ACTION, PLAN_REJECT_ACTION):
         return None, None  # e.g. the "Open in console" link button
     approval_id = str(action.get("value") or "")
     user_id = str((payload.get("user") or {}).get("id") or "")
@@ -331,6 +465,8 @@ def handle_action(payload: dict[str, Any]) -> tuple[Optional[dict[str, Any]], Op
     if reviewer is None:
         logger.warning("Slack approval click from a user who is not a configured reviewer.")
         return None, _ephemeral("You're not set up as an AgentOps reviewer, so this click was ignored.")
+    if action_id in (PLAN_APPROVE_ACTION, PLAN_REJECT_ACTION):
+        return _handle_plan_action(action_id, approval_id, reviewer)
 
     tenant_scope = None if reviewer.tenant == "*" else reviewer.tenant
     try:

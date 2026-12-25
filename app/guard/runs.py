@@ -633,13 +633,11 @@ def submit_plan(tenant_id: str, run_id: str, agent_id: str, steps: list[dict[str
     return run
 
 
-def _notify_plan(run: Run) -> None:
+def _notify_plan(run: Run, changed: bool = False) -> None:
     try:
         from app.integrations import slack
 
-        notify = getattr(slack, "notify_plan_pending", None)
-        if notify is not None:
-            notify(run)
+        (slack.notify_plan_changed if changed else slack.notify_plan_pending)(run)
     except Exception:  # noqa: BLE001 — notifications never break the run
         logger.debug("plan notification skipped", exc_info=True)
 
@@ -667,8 +665,19 @@ def plan_signing_payload(tenant_id: str, run_id: str, approver_id: str) -> dict[
     return {"claims": claims, "signing_text": signatures.signing_text(claims), "plan": [asdict(s) for s in run.plan]}
 
 
+def _check_version(run: Run, expected_version: Optional[int]) -> None:
+    if expected_version is not None and run.plan_version != expected_version:
+        raise RunError(409, f"The plan changed (now version {run.plan_version}); review the new one.")
+
+
 def approve_plan(
-    tenant_id: str, run_id: str, approver_id: str, *, channel: str = "console", signature: Optional[str] = None
+    tenant_id: str,
+    run_id: str,
+    approver_id: str,
+    *,
+    channel: str = "console",
+    signature: Optional[str] = None,
+    expected_version: Optional[int] = None,
 ) -> Run:
     from app.approvals import signatures
 
@@ -677,6 +686,7 @@ def approve_plan(
 
     def apply(chain_runs: list[Run]) -> Run:
         run = chain_runs[0]
+        _check_version(run, expected_version)
         if run.plan_status != "pending":
             raise RunError(409, f"No plan is waiting for approval (plan is '{run.plan_status}').")
         if run.status in ENDED:
@@ -713,10 +723,13 @@ def approve_plan(
             run,
             {"plan_version": run.plan_version, "plan_digest": run.plan_digest, "approvers": sorted(run.plan_signatures)},
         )
+    _notify_plan(run, changed=True)
     return run
 
 
-def reject_plan(tenant_id: str, run_id: str, approver_id: str, reason: str = "") -> Run:
+def reject_plan(
+    tenant_id: str, run_id: str, approver_id: str, reason: str = "", *, expected_version: Optional[int] = None
+) -> Run:
     from app.observability.scrubber import SensitiveDataScrubber
 
     approver = approver_id.strip().casefold()
@@ -724,6 +737,7 @@ def reject_plan(tenant_id: str, run_id: str, approver_id: str, reason: str = "")
 
     def apply(chain_runs: list[Run]) -> Run:
         run = chain_runs[0]
+        _check_version(run, expected_version)
         if run.plan_status not in {"pending", "approved"}:
             raise RunError(409, f"There is no plan to reject (plan is '{run.plan_status}').")
         run.plan_status = "rejected"
@@ -735,6 +749,7 @@ def reject_plan(tenant_id: str, run_id: str, approver_id: str, reason: str = "")
     from app.audit import chain
 
     _chain(tenant_id, chain.RUN_PLAN_REJECTED, run, {"plan_version": run.plan_version, "rejected_by": approver, "reason": reason})
+    _notify_plan(run, changed=True)
     return run
 
 

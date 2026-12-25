@@ -406,8 +406,12 @@ HTTP: `POST /api/v1/guard/runs`, then `run_id` on `POST /api/v1/guard/check`.
   - With `require_plan`, nothing runs until the plan is approved.
 - **Kill switch:** `POST /api/v1/guard/console/runs/{id}/stop` blocks the run and every run
   delegated from it.
-- **Console:** `GET /api/v1/guard/console/runs`, `.../runs/{id}` (the run with its sub-agent
-  runs), `.../plan/approve`, `.../plan/reject`, `.../plan/signing-payload`.
+- **Dashboard:** the **Agent runs** page lists runs with their step and token budgets, shows
+  plans waiting for approval with Approve and Reject buttons, opens a run's tree of sub-agents,
+  and has a Stop button. The same plans are posted to Slack when Slack approvals are set up
+  (see below).
+- **Console API:** `GET /api/v1/guard/console/runs`, `.../runs/{id}` (the run with its sub-agent
+  runs), `.../plan/approve`, `.../plan/reject`, `.../plan/signing-payload`, `.../stop`.
 - **Audit:** run creation, plans, approvals, rejections, stops and finishes go into the
   tamper-evident audit chain, and every decision records its `run_id`.
 - **Setup:** needs migration `e2e5022`. Defaults: `AGENTOPS_RUN_MAX_STEPS` (50),
@@ -415,8 +419,7 @@ HTTP: `POST /api/v1/guard/runs`, then `run_id` on `POST /api/v1/guard/check`.
   `AGENTOPS_RUN_MAX_REPEATS` (3).
 
 Limits: runs are opt-in, so an agent that sends no `run_id` is checked step by step as before.
-Token counts are what the agent reports, not measured. The dashboard has no runs page yet; use
-the console API.
+Token counts are what the agent reports, not measured.
 
 ### Tamper-evident audit log and signed approvals
 
@@ -498,6 +501,11 @@ AGENTOPS_PUBLIC_URL=https://<your-host>              # optional "Open in console
 - Each member ID signs as the reviewer name after `=`, so use the same name as their console
   account. Names are matched case-insensitively.
 - A reviewer acts only for the tenant after `@`. `@*` (every tenant) must be written explicitly.
+- Agent-run plans are posted too, with **Approve plan** and **Reject** buttons. The same rules
+  apply: the plan quorum (`AGENTOPS_RUN_PLAN_QUORUM`, default 2), no approval by an agent in
+  the run's chain, and tenant scope. Each button names the plan version it was posted for, so
+  an old message can't approve a plan the agent has since changed. Approving in the console
+  updates the Slack message.
 - Without the signing secret or reviewers, messages are posted without buttons (notification only).
 - Slack being slow or down never delays or changes a guard decision.
 - Message updates are tracked in memory, so after a restart an older message may keep its

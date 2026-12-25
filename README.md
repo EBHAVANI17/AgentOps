@@ -368,6 +368,102 @@ service, never with the agent.
   replays while the grant is valid. Argument binding needs the service to rebuild the same
   argument object the agent sent to the guard.
 
+### Agent runs: limits, loops, plans and sub-agents
+
+On its own, each guard check stands alone. An agent loop (ReAct, plan-and-execute, a
+supervisor with sub-agents) makes many checks, and the run as a whole can go wrong even
+when each step looks fine. Start a run and send its `run_id` with every check:
+
+```python
+run = guard.start_run("Fix the checkout outage", max_steps=40, allowed_actions=["k8s:*", "pagerduty:"])
+run.submit_plan([{"action": "k8s:restart", "resource": "deploy://checkout", "max_times": 1}])
+run.wait_for_plan()                         # reviewers approve once, in the console
+run.authorize("k8s:restart", "deploy://checkout", risk="high")   # covered by the plan: no new approval
+logs = run.delegate("log-reader", allowed_actions=["k8s:logs"])  # a sub-agent with a narrower scope
+logs.authorize("k8s:logs", "pod://checkout-1")
+run.finish_run()
+```
+
+TypeScript: `guard.startRun({...})`, `run.delegate(...)`, `run.submitPlan([...])`, `run.finishRun()`.
+HTTP: `POST /api/v1/guard/runs`, then `run_id` on `POST /api/v1/guard/check`.
+
+- **Limits per run:** steps, tokens (`estimated_tokens`) and wall-clock time. Steps and tokens
+  used by a sub-agent also count against every run above it. Parallel checks in one run are
+  counted exactly, because each check locks the run.
+- **Loop detection:** the same call (action, resource and arguments) more than `max_repeats`
+  times in one run is denied (`run:loop`).
+- **Scope:** `allowed_actions` patterns (`crm:lookup`, `crm:` or `crm:*`, `*`). A sub-agent run
+  inherits its parent's scope and may only narrow it. Its budget is capped at what the parent has
+  left. Delegation depth is limited (`AGENTOPS_RUN_MAX_DEPTH`, default 4).
+- **Plans:** the agent submits its plan (actions, optional resource, how many times each).
+  Reviewers approve it once (`AGENTOPS_RUN_PLAN_QUORUM`, default 2, never an agent in the run),
+  with the same signatures as action approvals, reviewer keys included.
+  - Steps inside the approved plan skip the approval that risk or approval prefixes would ask
+    for. Their decisions name the plan's reviewers, so action grants still work.
+  - Anything outside the plan, or past its `max_times`, waits for a reviewer.
+  - Deny prefixes, argument rules, personal data, prompt injection and decision models still
+    apply inside a plan.
+  - With `require_plan`, nothing runs until the plan is approved.
+- **Kill switch:** `POST /api/v1/guard/console/runs/{id}/stop` blocks the run and every run
+  delegated from it.
+- **Console:** `GET /api/v1/guard/console/runs`, `.../runs/{id}` (the run with its sub-agent
+  runs), `.../plan/approve`, `.../plan/reject`, `.../plan/signing-payload`.
+- **Audit:** run creation, plans, approvals, rejections, stops and finishes go into the
+  tamper-evident audit chain, and every decision records its `run_id`.
+- **Setup:** needs migration `e2e5022`. Defaults: `AGENTOPS_RUN_MAX_STEPS` (50),
+  `AGENTOPS_RUN_MAX_TOKENS` (200000), `AGENTOPS_RUN_MAX_SECONDS` (3600),
+  `AGENTOPS_RUN_MAX_REPEATS` (3).
+
+Limits: runs are opt-in, so an agent that sends no `run_id` is checked step by step as before.
+Token counts are what the agent reports, not measured. The dashboard has no runs page yet; use
+the console API.
+
+### Tamper-evident audit log and signed approvals
+
+Every guard decision, status change, reported result, approval signature and rejection is
+appended to a per-tenant **hash chain** (table `audit_chain`, migration `e2e5021`). Each entry's
+SHA-256 covers the previous entry's hash, so editing, deleting or reordering any past entry
+breaks every later link.
+
+- **The database writes the links, not the app.** The runtime role cannot touch the table; it
+  can only call `fn_audit_append`, which takes a per-tenant lock, picks the sequence number and
+  previous hash itself and computes the hash. Triggers refuse `UPDATE`, `DELETE` and `TRUNCATE`
+  even for the table owner. Someone who disables the triggers can still change rows, and then
+  verification shows it.
+- **Check it:** `GET /api/v1/guard/audit/verify` (API key) or `POST /api/v1/guard/console/audit/verify`
+  (signed-in admin) recomputes every hash and reports the first broken entry. It also re-checks
+  every approval signature in the chain.
+- **Cut-off or rewritten history** is caught with a checkpoint: `GET /api/v1/guard/audit/checkpoint`
+  returns the head hash signed by the server. Save it somewhere the database admins can't
+  change (a ticket, an object store with retention, your own log), and later send it back with
+  `POST /api/v1/guard/audit/verify {"checkpoint": {...}}`.
+- **Verify without trusting AgentOps:** `python scripts/verify_audit_chain.py --url ... --key ...
+  --checkpoint saved.json` downloads `GET /api/v1/guard/audit/entries` and recomputes everything
+  locally. The hash format is documented in `app/audit/chain.py`.
+- Payload text and results are recorded as SHA-256 hashes, not copied into the chain.
+
+**Approval signatures.** Before, a reviewer's "signature" was a fixed string. Now each approval
+records a signed statement covering exactly what was approved: approval id, tenant, tool,
+risk tier, the SHA-256 of the arguments, the single-use nonce and the reviewer.
+
+1. **Server attestation (always on).** The server signs that statement, plus the channel
+   (console or Slack) and the time, with `AGENTOPS_GRANT_SIGNING_KEY` (Ed25519). Anyone can verify
+   it against `GET /.well-known/jwks.json`. Without that key it falls back to HMAC with
+   `AGENTOPS_APPROVAL_SECRET`, which only the server can verify. Set the grant key in production.
+2. **Reviewer keys (optional).** These make an approval impossible for anyone else, including
+   the server, to forge. `python scripts/reviewer_sign.py keygen --out alice.pem --reviewer alice`
+   makes a key pair on the reviewer's machine. Put the printed public key in
+   `AGENTOPS_REVIEWER_KEYS` (`{"alice": "<public key>"}`). Alice then gets the exact text from
+   `GET /api/v1/live/approvals/{id}/signing-payload`, signs it with
+   `scripts/reviewer_sign.py sign --key alice.pem --payload-b64 ...`, and sends
+   `{"signature": "..."}` to `.../sign`. A reviewer with a key can't approve without a valid
+   signature for that exact request. With `AGENTOPS_REVIEWER_KEYS_REQUIRED=true`, reviewers
+   without a key can't approve at all, and that includes the Slack buttons.
+
+Limits: with no database (memory mode), the chain lives only in that process and is lost on
+restart. If the audit store is down, the guard keeps answering, and the missed entries are
+logged and counted (`append_failures_this_process` in the verify report), not queued.
+
 ### Slack approvals
 
 Risky actions can be approved or rejected straight from Slack. Each pending decision is posted

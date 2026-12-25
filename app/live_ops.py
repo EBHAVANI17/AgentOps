@@ -9,6 +9,8 @@ HITL quorum approvals, inspect rollbacks, and visualize every step.
 
 from __future__ import annotations
 
+import base64
+import json
 import hashlib
 import logging
 import os
@@ -373,7 +375,10 @@ class LiveRunRequest(BaseModel):
 class ApprovalSignRequest(BaseModel):
     # With operator login on, the signer is the signed-in operator and this may be omitted.
     approver_id: Optional[str] = Field(default=None, min_length=1, max_length=100)
-    signature: str = Field(default="sig-verified-rsa-pss", min_length=4, max_length=200)
+    # Only for reviewers with a registered key (AGENTOPS_REVIEWER_KEYS): base64 Ed25519
+    # signature over GET /api/v1/live/approvals/{id}/signing-payload. Ignored otherwise;
+    # the server signs an attestation either way (app/approvals/signatures.py).
+    signature: Optional[str] = Field(default=None, max_length=200)
 
 
 class StepTrace(BaseModel):
@@ -1321,6 +1326,43 @@ def sign_approval(approval_id: str, body: ApprovalSignRequest, request: Request)
     return sign_pending(approval_id, body.approver_id, body.signature, tenant_id=current_tenant_id(request))
 
 
+@router.get(
+    "/api/v1/live/approvals/{approval_id}/signing-payload",
+    summary="Exact text a reviewer with a registered key signs",
+)
+def approval_signing_payload(
+    approval_id: str, request: Request, approver_id: Optional[str] = None
+) -> Dict[str, Any]:
+    from app.approvals import signatures as approval_signatures
+    from app.approvals.durable import get_pending_store
+
+    operator = current_operator(request)
+    if operator is not None:
+        if approver_id and approver_id.strip().casefold() != operator:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You can only sign as yourself.")
+        approver_id = operator
+    elif not approver_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="approver_id is required.")
+    expired = set(_purge_expired_pending())
+    with _PENDING_LOCK:
+        pending = _PENDING_RUNS.get(approval_id)
+    if pending is None and approval_id not in expired:
+        pending = _hydrate_pending_from_db(approval_id)
+    tenant_id = current_tenant_id(request)
+    if pending is None or (tenant_id is not None and pending["req"].tenant_id != tenant_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Pending approval run not found or expired.")
+    durable = get_pending_store() if _shared_pending_plane() else None
+    claims = approval_signatures.claims_for(_quorum_request(approval_id, durable), approver_id)
+    text = approval_signatures.signing_text(claims)
+    return {
+        "claims": claims,
+        "signing_text": text,
+        "signing_text_b64": base64.b64encode(text.encode("utf-8")).decode(),
+        "algorithm": "Ed25519",
+        "reviewer_key_registered": claims["approver_id"] in approval_signatures.reviewer_keys(),
+    }
+
+
 def _drop_stale_pending(approval_id: str, durable: Any) -> None:
     """Another server already resolved this approval: forget this process's copy."""
     if durable is not None:
@@ -1328,17 +1370,44 @@ def _drop_stale_pending(approval_id: str, durable: Any) -> None:
             _PENDING_RUNS.pop(approval_id, None)
 
 
+def _quorum_request(approval_id: str, durable: Any) -> Any:
+    """The quorum record (tool, args digest, nonce) that a signature is bound to."""
+    try:
+        key = UUID(approval_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Pending approval run not found.") from exc
+    if durable is not None:
+        row = durable.get_by_id(approval_id)
+        if row is not None:
+            from app.approvals.durable import row_to_quorum
+
+            return row_to_quorum(row)
+    with _APPROVAL_SERVICE._lock:  # noqa: SLF001
+        req = _APPROVAL_SERVICE._approvals.get(key)  # noqa: SLF001
+    if req is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Pending approval run not found.")
+    return req
+
+
+def _chain(tenant_id: str, event_type: str, subject: str, data: Dict[str, Any]) -> None:
+    from app.audit import chain
+
+    chain.append(tenant_id, event_type, subject, data)
+
+
 def sign_pending(
     approval_id: str,
     approver_id: str,
-    signature: str = "sig-verified-rsa-pss",
+    signature: Optional[str] = None,
     *,
     tenant_id: Optional[str] = None,
+    channel: str = "console",
 ) -> LiveRunResponse:
     """Add one reviewer's signature; resume the run once the quorum is reached.
 
     Shared by the console endpoint and chat integrations (Slack). `tenant_id`, when
-    given, must match the paused run's tenant.
+    given, must match the paused run's tenant. `signature` is the reviewer's own
+    Ed25519 signature, needed only for reviewers with a registered key.
     """
     expired = set(_purge_expired_pending())
     with _PENDING_LOCK:
@@ -1362,17 +1431,24 @@ def sign_pending(
     from app.approvals.durable import get_pending_store, hydrate_quorum_service
 
     durable = get_pending_store() if _shared_pending_plane() else None
+    from app.approvals import signatures as approval_signatures
+
+    quorum_req = _quorum_request(approval_id, durable)
+    try:
+        claims, record = approval_signatures.attest(quorum_req, approver_id, channel, signature)
+    except approval_signatures.SignatureError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     try:
         if durable is not None:
             row = durable.add_signature(
-                pending["req"].tenant_id, approval_id, approver_id, signature
+                pending["req"].tenant_id, approval_id, approver_id, record
             )
             updated = hydrate_quorum_service(_APPROVAL_SERVICE, row)
         else:
             updated = _APPROVAL_SERVICE.submit_signature(
                 approval_id=UUID(approval_id),
                 approver_id=approver_id,
-                signature=signature,
+                signature=record,
             )
     except KeyError as exc:
         _drop_stale_pending(approval_id, durable)
@@ -1382,7 +1458,29 @@ def sign_pending(
             _drop_stale_pending(approval_id, durable)
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
+    from app.audit import chain
+
+    run_tenant = pending["req"].tenant_id
+    _chain(
+        run_tenant,
+        chain.APPROVAL_SIGNED,
+        approval_id,
+        {"claims": claims, "record": json.loads(record), "run_id": pending["run_id"]},
+    )
     approvers = list(updated.signatures.keys())
+    if updated.status == ApprovalQuorumStatus.APPROVED:
+        _chain(
+            run_tenant,
+            chain.APPROVAL_APPROVED,
+            approval_id,
+            {
+                "run_id": pending["run_id"],
+                "approvers": approvers,
+                "required_quorum": updated.required_quorum,
+                "args_digest": quorum_req.args_digest,
+                "nonce": quorum_req.nonce,
+            },
+        )
     if updated.status != ApprovalQuorumStatus.APPROVED:
         pending["steps"][-1].output_summary = {
             "status": updated.status.value,
@@ -1637,6 +1735,14 @@ def reject_pending(
             _log.exception("failed to clear durable rejected approval %s", approval_id)
 
     reason = SensitiveDataScrubber.scrub_text(reason.strip()) or "No reason given."
+    from app.audit import chain
+
+    _chain(
+        pending["req"].tenant_id,
+        chain.APPROVAL_REJECTED,
+        approval_id,
+        {"run_id": pending["run_id"], "rejected_by": approver.strip().casefold(), "reason": reason[:500]},
+    )
     req: LiveRunRequest = pending["req"]
     ctx: CorrelationContext = pending["ctx"]
     audit_sink: InMemoryAuditSink = pending["audit_sink"]

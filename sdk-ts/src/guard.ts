@@ -194,6 +194,36 @@ async function traceHeaders(): Promise<Record<string, string>> {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+export interface RunStartOptions {
+  goal?: string;
+  runId?: string;
+  maxSteps?: number;
+  maxTokens?: number;
+  maxSeconds?: number;
+  maxRepeats?: number;
+  /** Action patterns: "crm:lookup", "crm:" or "crm:*", "*". A sub-agent may only narrow these. */
+  allowedActions?: string[];
+  requirePlan?: boolean;
+}
+
+export interface PlanStep {
+  action: string;
+  resource?: string;
+  maxTimes?: number;
+  note?: string;
+}
+
+function runBody(o: RunStartOptions): Record<string, unknown> {
+  const body: Record<string, unknown> = {
+    goal: (o.goal ?? "").slice(0, 500),
+    limits: { max_steps: o.maxSteps ?? null, max_tokens: o.maxTokens ?? null, max_seconds: o.maxSeconds ?? null, max_repeats: o.maxRepeats ?? null },
+    allowed_actions: o.allowedActions ?? [],
+    require_plan: o.requirePlan ?? false,
+  };
+  if (o.runId) body.run_id = o.runId;
+  return body;
+}
+
 export class Guard {
   readonly baseUrl: string;
   agentId: string;
@@ -204,6 +234,8 @@ export class Guard {
   failOpen: boolean;
   requestTimeoutMs: number;
   propagateTrace: boolean;
+  /** Set by startRun()/delegate(): every check then counts against that agent run. */
+  runId: string | null = null;
   readonly #apiKey: string;
   readonly #fetch: typeof fetch;
 
@@ -236,7 +268,7 @@ export class Guard {
     } as GuardOptions);
   }
 
-  #clone(changes: Partial<Pick<Guard, "source" | "agentId">>): Guard {
+  #clone(changes: Partial<Pick<Guard, "source" | "agentId" | "runId">>): Guard {
     const g = new Guard({
       baseUrl: this.baseUrl,
       apiKey: this.#apiKey,
@@ -250,6 +282,7 @@ export class Guard {
       propagateTrace: this.propagateTrace,
       fetch: this.#fetch,
     });
+    g.runId = this.runId;
     Object.assign(g, changes);
     return g;
   }
@@ -310,6 +343,7 @@ export class Guard {
       estimated_tokens: options.estimatedTokens ?? 500,
       source: this.source,
     };
+    if (this.runId) body.run_id = this.runId;
     const args = structuredArgs(options.payload);
     if (args) body.args = args;
     const region = options.targetRegion ?? this.targetRegion;
@@ -317,11 +351,48 @@ export class Guard {
     try {
       return decisionFromBody(await this.#call("POST", "/api/v1/guard/check", body));
     } catch (err) {
-      if (err instanceof GuardUnavailable && this.failOpen && ![400, 401, 403, 422].includes(err.statusCode ?? 0)) {
+      if (err instanceof GuardUnavailable && this.failOpen && ![400, 401, 403, 404, 422].includes(err.statusCode ?? 0)) {
         return { decisionId: null, status: UNVERIFIED, reason: err.message, action, approvalId: null, approvers: [], traceId: null, raw: {} };
       }
       throw err;
     }
+  }
+
+  // ------------------------------------------------------------------ agent runs
+  /** Start an agent run; the returned guard's checks count against its limits, scope and plan. */
+  async startRun(options: RunStartOptions = {}): Promise<Guard> {
+    const created = await this.#call("POST", "/api/v1/guard/runs", { agent_id: this.agentId, ...runBody(options) });
+    return this.#clone({ runId: String(created.run_id) });
+  }
+
+  /** Hand a task to a sub-agent: a child run that can only narrow this run's scope and budget. */
+  async delegate(agentId: string, options: RunStartOptions = {}): Promise<Guard> {
+    if (!this.runId) throw new GuardError("delegate() needs a guard from startRun().");
+    const created = await this.#call("POST", "/api/v1/guard/runs", {
+      agent_id: agentId,
+      parent_run_id: this.runId,
+      ...runBody(options),
+    });
+    return this.#clone({ agentId, runId: String(created.run_id) });
+  }
+
+  /** Reviewers approve the plan once; steps inside it skip per-action approval. */
+  async submitPlan(steps: PlanStep[]): Promise<Record<string, unknown>> {
+    if (!this.runId) throw new GuardError("submitPlan() needs a guard from startRun().");
+    return this.#call("POST", `/api/v1/guard/runs/${encodeURIComponent(this.runId)}/plan`, {
+      agent_id: this.agentId,
+      steps: steps.map((s) => ({ action: s.action, resource: s.resource ?? "*", max_times: s.maxTimes ?? 1, note: s.note ?? "" })),
+    });
+  }
+
+  async runState(): Promise<Record<string, unknown>> {
+    if (!this.runId) throw new GuardError("runState() needs a guard from startRun().");
+    return this.#call("GET", `/api/v1/guard/runs/${encodeURIComponent(this.runId)}`);
+  }
+
+  async finishRun(status: "completed" | "failed" = "completed"): Promise<Record<string, unknown>> {
+    if (!this.runId) throw new GuardError("finishRun() needs a guard from startRun().");
+    return this.#call("POST", `/api/v1/guard/runs/${encodeURIComponent(this.runId)}/finish`, { agent_id: this.agentId, status });
   }
 
   async get(decisionId: string): Promise<GuardDecision> {

@@ -222,6 +222,8 @@ class Guard:
         self.approval_timeout = approval_timeout
         self.poll_interval = poll_interval
         self.fail_open = fail_open
+        # Set by start_run()/delegate(): every check then counts against that agent run.
+        self.run_id: Optional[str] = None
 
     @classmethod
     def from_env(cls, *, agent_id: Optional[str] = None, **kwargs: Any) -> "Guard":
@@ -289,6 +291,8 @@ class Guard:
             "estimated_tokens": estimated_tokens,
             "source": self.source,
         }
+        if self.run_id:
+            body["run_id"] = self.run_id
         args = _structured_args(payload)
         if args is not None:
             body["args"] = args
@@ -298,13 +302,112 @@ class Guard:
         try:
             return GuardDecision.from_body(self._call("POST", "/api/v1/guard/check", body))
         except GuardUnavailable as exc:
-            if not self.fail_open or exc.status_code in (400, 401, 403, 422):
+            if not self.fail_open or exc.status_code in (400, 401, 403, 404, 422):
                 raise
             _log.warning("AgentOps unavailable, continuing without governance (fail_open): %s", exc)
             return GuardDecision(None, UNVERIFIED, str(exc), action=action)
 
     def get(self, decision_id: str) -> GuardDecision:
         return GuardDecision.from_body(self._call("GET", f"/api/v1/guard/decisions/{decision_id}"))
+
+    # ------------------------------------------------------------------
+    # Agent runs: limits, loop detection, scope, plans, sub-agents
+    # ------------------------------------------------------------------
+    def _run_body(
+        self,
+        goal: str,
+        max_steps: Optional[int],
+        max_tokens: Optional[int],
+        max_seconds: Optional[int],
+        max_repeats: Optional[int],
+        allowed_actions: Optional[list[str]],
+        require_plan: bool,
+        run_id: Optional[str],
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "goal": goal[:500],
+            "limits": {"max_steps": max_steps, "max_tokens": max_tokens, "max_seconds": max_seconds,
+                       "max_repeats": max_repeats},
+            "allowed_actions": list(allowed_actions or []),
+            "require_plan": require_plan,
+        }
+        if run_id:
+            body["run_id"] = run_id
+        return body
+
+    def start_run(
+        self,
+        goal: str = "",
+        *,
+        max_steps: Optional[int] = None,
+        max_tokens: Optional[int] = None,
+        max_seconds: Optional[int] = None,
+        max_repeats: Optional[int] = None,
+        allowed_actions: Optional[list[str]] = None,
+        require_plan: bool = False,
+        run_id: Optional[str] = None,
+    ) -> "Guard":
+        """Start an agent run and return a guard whose checks all count against it."""
+        body = self._run_body(goal, max_steps, max_tokens, max_seconds, max_repeats, allowed_actions, require_plan, run_id)
+        body["agent_id"] = self.agent_id
+        created = self._call("POST", "/api/v1/guard/runs", body)
+        clone = self.with_source(self.source)
+        clone.run_id = created["run_id"]
+        return clone
+
+    def delegate(
+        self,
+        agent_id: str,
+        goal: str = "",
+        *,
+        max_steps: Optional[int] = None,
+        max_tokens: Optional[int] = None,
+        max_seconds: Optional[int] = None,
+        max_repeats: Optional[int] = None,
+        allowed_actions: Optional[list[str]] = None,
+        require_plan: bool = False,
+        run_id: Optional[str] = None,
+    ) -> "Guard":
+        """Hand a task to a sub-agent: a child run that can only narrow this run's scope and budget."""
+        if not self.run_id:
+            raise ValueError("delegate() needs a guard from start_run().")
+        body = self._run_body(goal, max_steps, max_tokens, max_seconds, max_repeats, allowed_actions, require_plan, run_id)
+        body.update(agent_id=agent_id, parent_run_id=self.run_id)
+        created = self._call("POST", "/api/v1/guard/runs", body)
+        clone = self.with_agent(agent_id)
+        clone.run_id = created["run_id"]
+        return clone
+
+    def submit_plan(self, steps: list[dict[str, Any]]) -> dict[str, Any]:
+        """Steps: {"action": "k8s:restart", "resource": "deploy://api", "max_times": 1}. Reviewers approve it once."""
+        if not self.run_id:
+            raise ValueError("submit_plan() needs a guard from start_run().")
+        return self._call(
+            "POST", f"/api/v1/guard/runs/{self.run_id}/plan", {"agent_id": self.agent_id, "steps": steps}
+        )
+
+    def run_state(self) -> dict[str, Any]:
+        if not self.run_id:
+            raise ValueError("run_state() needs a guard from start_run().")
+        return self._call("GET", f"/api/v1/guard/runs/{self.run_id}")
+
+    def wait_for_plan(self, timeout: Optional[float] = None) -> dict[str, Any]:
+        """Poll until reviewers approve or reject the plan. Raises ApprovalTimeout-like GuardError on timeout."""
+        deadline = time.monotonic() + (self.approval_timeout if timeout is None else timeout)
+        while True:
+            state = self.run_state()
+            if state.get("plan_status") in ("approved", "rejected"):
+                return state
+            if time.monotonic() >= deadline:
+                raise GuardError(f"Plan for run {self.run_id} is still waiting for approval.")
+            time.sleep(self.poll_interval)
+
+    def finish_run(self, status: str = "completed") -> dict[str, Any]:
+        if not self.run_id:
+            raise ValueError("finish_run() needs a guard from start_run().")
+        return self._call(
+            "POST", f"/api/v1/guard/runs/{self.run_id}/finish", {"agent_id": self.agent_id, "status": status}
+        )
 
     def wait_for_approval(self, decision: GuardDecision, timeout: Optional[float] = None) -> GuardDecision:
         """Poll a pending decision until reviewers decide or the timeout passes."""

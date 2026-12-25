@@ -60,7 +60,7 @@ from app.guard.arg_rules import (
     evaluate,
     normalize_args,
 )
-from app.guard import grants, injection, pii
+from app.guard import grants, injection, pii, runs
 from app.guard.policy_store import get_tenant_policy, upsert_tenant_policy
 from app.guard.store import ALLOW, DENY, EXPIRED, PENDING, STORE, Decision, age_seconds
 from app.integrations import slack
@@ -108,11 +108,15 @@ def allowed_regions(tenant_id: Optional[str] = None) -> list[str]:
     return _prefixes("AGENTOPS_GUARD_ALLOWED_REGIONS", "us-east-1,eu-central-1")
 
 
-def _runtime(tenant_id: Optional[str] = None) -> live_ops.PipelineRuntime:
+def _runtime(tenant_id: Optional[str] = None, *, plan_covered: bool = False) -> live_ops.PipelineRuntime:
     # Shares the dashboard's quota buckets, approval service and pending-run store, so
     # paused guard decisions appear in the same approval inbox and quotas are real.
+    config = guard_config(tenant_id)
+    if plan_covered:
+        # Reviewers already approved this step as part of the run's plan.
+        config = config.model_copy(update={"approval_required_prefixes": []})
     return live_ops.PipelineRuntime(
-        config=guard_config(tenant_id),
+        config=config,
         quota_manager=live_ops._QUOTA_MANAGER,  # noqa: SLF001
         approval_service=live_ops._APPROVAL_SERVICE,  # noqa: SLF001
         pending_runs=live_ops._PENDING_RUNS,  # noqa: SLF001
@@ -154,6 +158,9 @@ class GuardCheckRequest(BaseModel):
     # Structured arguments for argument rules. Optional: without it, a payload that is a
     # JSON object is used. Never stored as-is; the scrubbed payload is the audit record.
     args: Optional[dict[str, Any]] = None
+    # The agent run this step belongs to (POST /api/v1/guard/runs). Adds run limits, loop
+    # detection, scope and plan checks.
+    run_id: Optional[str] = Field(default=None, pattern=runs.RUN_ID_RE)
 
     @field_validator("args")
     @classmethod
@@ -251,6 +258,13 @@ def _refresh(decision: Decision) -> Decision:
     return decision
 
 
+def _add(decision: Decision, run_id: Optional[str]) -> None:
+    decision.run_id = run_id
+    STORE.add(decision)
+    if run_id:
+        runs.record_decision(decision.tenant_id, run_id, decision.decision_id)
+
+
 def _own(decision_id: str, key: ApiKey) -> Decision:
     decision = STORE.get(decision_id, tenant_id=key.tenant_id)
     if decision is None or decision.tenant_id != key.tenant_id:
@@ -277,6 +291,42 @@ def check(body: GuardCheckRequest, request: Request, key: ApiKey = Depends(requi
     # Argument rules run on the raw arguments (amounts must not be scrubbed away) and
     # before anything else, so a deny never reaches the pipeline.
     checked_args = args_from_request(body.args, body.payload)
+    run_outcome: Optional[runs.RunOutcome] = None
+    if body.run_id:
+        try:
+            run_outcome = runs.evaluate(
+                key.tenant_id,
+                body.run_id,
+                agent_id=body.agent_id,
+                action=body.action,
+                resource=scrubbed_resource,
+                tokens=body.estimated_tokens,
+                fp=runs.fingerprint(body.action, scrubbed_resource, grants.args_digest(checked_args), payload),
+            )
+        except runs.RunError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+        if run_outcome.deny:
+            decision = Decision(
+                decision_id=f"rn-{uuid.uuid4().hex}",
+                tenant_id=key.tenant_id,
+                key_label=key.label,
+                agent_id=body.agent_id,
+                source=body.source,
+                action=body.action,
+                resource=scrubbed_resource,
+                payload=payload,
+                redacted=payload != body.payload,
+                status=DENY,
+                reason=run_outcome.reason,
+                trace_id=uuid.uuid4().hex,
+                decided_at=datetime.now(timezone.utc).isoformat(),
+                blocked_by="run",
+                violations=[run_outcome.violation] if run_outcome.violation else [],
+            )
+            _add(decision, body.run_id)
+            return {**decision.public(), "run": run_outcome.run}
+    plan_covered = bool(run_outcome and run_outcome.plan_covered)
+    outside_plan = bool(run_outcome and run_outcome.require_approval)
     rule_outcome = evaluate(
         policy.arg_rules,
         body.action,
@@ -315,7 +365,7 @@ def check(body: GuardCheckRequest, request: Request, key: ApiKey = Depends(requi
             blocked_by="arg_rule",
             violations=[*rule_outcome.violations(), *shadow_tags],
         )
-        STORE.add(decision)
+        _add(decision, body.run_id)
         return decision.public()
 
     if pii_outcome.deny:
@@ -336,7 +386,7 @@ def check(body: GuardCheckRequest, request: Request, key: ApiKey = Depends(requi
             blocked_by="pii",
             violations=[*pii_outcome.violations(), *shadow_tags],
         )
-        STORE.add(decision)
+        _add(decision, body.run_id)
         return decision.public()
 
     if injection_outcome.deny:
@@ -357,7 +407,7 @@ def check(body: GuardCheckRequest, request: Request, key: ApiKey = Depends(requi
             blocked_by="injection",
             violations=[*injection_outcome.violations(), *pii_outcome.violations(), *shadow_tags],
         )
-        STORE.add(decision)
+        _add(decision, body.run_id)
         return decision.public()
 
     dm_advice = None
@@ -393,7 +443,7 @@ def check(body: GuardCheckRequest, request: Request, key: ApiKey = Depends(requi
             blocked_by="decision_model",
             violations=list(shadow_tags),
         )
-        STORE.add(decision)
+        _add(decision, body.run_id)
         out = decision.public()
         out["decision_model"] = dm_advice.payload
         return out
@@ -408,13 +458,16 @@ def check(body: GuardCheckRequest, request: Request, key: ApiKey = Depends(requi
         allowed_regions=regions,
         payload=payload,
         estimated_tokens=body.estimated_tokens,
-        require_approval=body.risk == "high"
+        # An approved plan stands in for the per-action approval that risk asks for; rules,
+        # personal data, injection and decision models still ask for their own.
+        require_approval=(body.risk == "high" and not plan_covered)
+        or outside_plan
         or rule_outcome.require_approval
         or pii_outcome.require_approval
         or injection_outcome.require_approval
         or (dm_advice.force_approval if dm_advice is not None else False),
     )
-    resp = live_ops.run_pipeline(req, _runtime(key.tenant_id))
+    resp = live_ops.run_pipeline(req, _runtime(key.tenant_id, plan_covered=plan_covered))
     decision = Decision(
         decision_id=resp.run_id,
         tenant_id=key.tenant_id,
@@ -445,11 +498,24 @@ def check(body: GuardCheckRequest, request: Request, key: ApiKey = Depends(requi
         decision.reason = f"{decision.reason} {injection_outcome.reason()}".strip()
     if shadow_tags:
         decision.violations = [*decision.violations, *shadow_tags]
-    STORE.add(decision)
+    if run_outcome is not None:
+        if plan_covered and decision.status == ALLOW and not decision.approvers:
+            decision.approvers = list(run_outcome.plan_approvers)
+            decision.reason = (
+                f"Step {run_outcome.plan_step + 1} of the approved plan for run '{run_outcome.run_id}' "
+                f"(approved by {', '.join(run_outcome.plan_approvers)})."
+            )
+        if outside_plan:
+            decision.violations = [*decision.violations, "run:outside_plan"]
+            if decision.status == PENDING:
+                decision.reason = f"{decision.reason} {run_outcome.approval_reason}".strip()
+    _add(decision, body.run_id)
     TELEMETRY.record_check(decision, resp, started_ns=started_ns, headers=request.headers)
     if decision.status == PENDING:
         slack.notify_pending(decision)
     out = decision.public()
+    if run_outcome is not None:
+        out["run"] = run_outcome.run
     if dm_advice is not None:
         out["decision_model"] = dm_advice.payload
         if dm_advice.reason and decision.status == PENDING and "Waiting" in (decision.reason or ""):
@@ -626,6 +692,251 @@ def consume_grant(body: ConsumeGrantRequest) -> dict[str, Any]:
 @grants_router.get("/.well-known/jwks.json", summary="Public keys that sign action grants")
 def grant_jwks() -> dict[str, Any]:
     return grants.jwks()
+
+
+# ----------------------------------------------------------------------
+# Tamper-evident audit log (app/audit/chain.py)
+# ----------------------------------------------------------------------
+class AuditVerifyRequest(BaseModel):
+    # A checkpoint saved earlier from GET .../audit/checkpoint. With it, entries removed
+    # from the end of the chain, or a rewritten chain, are caught too.
+    checkpoint: Optional[dict[str, Any]] = None
+
+
+def _audit_entries(tenant_id: str, after_seq: int, limit: int) -> dict[str, Any]:
+    from app.audit import chain
+
+    items = chain.entries(tenant_id, after_seq, limit)
+    return {
+        "tenant_id": tenant_id,
+        "entries": [e.public() for e in items],
+        "next_after_seq": items[-1].seq if len(items) == limit else None,
+    }
+
+
+@router.get("/audit/entries", summary="Hash-chained audit entries for this API key's tenant")
+def audit_entries(
+    after_seq: int = Query(default=0, ge=0),
+    limit: int = Query(default=100, ge=1, le=1000),
+    key: ApiKey = Depends(require_api_key),
+) -> dict[str, Any]:
+    return _audit_entries(key.tenant_id, after_seq, limit)
+
+
+@router.get("/audit/checkpoint", summary="Signed head of the audit chain: store it outside AgentOps")
+def audit_checkpoint(key: ApiKey = Depends(require_api_key)) -> dict[str, Any]:
+    from app.audit import chain
+
+    return chain.checkpoint(key.tenant_id)
+
+
+@router.get("/audit/verify", summary="Check that no audit entry was edited, removed or reordered")
+def audit_verify(key: ApiKey = Depends(require_api_key)) -> dict[str, Any]:
+    from app.audit import chain
+
+    return chain.verify(key.tenant_id)
+
+
+@router.post("/audit/verify", summary="Check the audit chain against a saved checkpoint")
+def audit_verify_checkpoint(body: AuditVerifyRequest, key: ApiKey = Depends(require_api_key)) -> dict[str, Any]:
+    from app.audit import chain
+
+    return chain.verify(key.tenant_id, body.checkpoint)
+
+
+def _console_tenant(request: Request) -> str:
+    tenant_id = current_tenant_id(request)
+    if not tenant_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Sign in with an account bound to a tenant to see its audit log.",
+        )
+    return tenant_id
+
+
+@console_router.get("/audit/entries", summary="Audit chain entries for the signed-in tenant")
+def console_audit_entries(
+    request: Request,
+    after_seq: int = Query(default=0, ge=0),
+    limit: int = Query(default=100, ge=1, le=1000),
+) -> dict[str, Any]:
+    return _audit_entries(_console_tenant(request), after_seq, limit)
+
+
+@console_router.get("/audit/checkpoint", summary="Signed head of the signed-in tenant's audit chain")
+def console_audit_checkpoint(request: Request) -> dict[str, Any]:
+    from app.audit import chain
+
+    return chain.checkpoint(_console_tenant(request))
+
+
+@console_router.post("/audit/verify", summary="Verify the signed-in tenant's audit chain")
+def console_audit_verify(body: AuditVerifyRequest, request: Request) -> dict[str, Any]:
+    from app.audit import chain
+
+    return chain.verify(_console_tenant(request), body.checkpoint)
+
+
+# ----------------------------------------------------------------------
+# Agent runs (app/guard/runs.py)
+# ----------------------------------------------------------------------
+_AGENT_RE = r"^[A-Za-z0-9][A-Za-z0-9_.:@\-]{0,99}$"
+
+
+class RunLimits(BaseModel):
+    max_steps: Optional[int] = Field(default=None, ge=1, le=100_000)
+    max_tokens: Optional[int] = Field(default=None, ge=1, le=1_000_000_000)
+    max_seconds: Optional[int] = Field(default=None, ge=1, le=30 * 86400)
+    max_repeats: Optional[int] = Field(default=None, ge=1, le=1000)
+
+
+class RunCreateRequest(BaseModel):
+    agent_id: str = Field(min_length=1, max_length=100, pattern=_AGENT_RE)
+    run_id: Optional[str] = Field(default=None, pattern=runs.RUN_ID_RE)
+    parent_run_id: Optional[str] = Field(default=None, pattern=runs.RUN_ID_RE)
+    goal: str = Field(default="", max_length=500)
+    limits: RunLimits = Field(default_factory=RunLimits)
+    allowed_actions: list[str] = Field(default_factory=list, max_length=runs.MAX_SCOPE)
+    require_plan: bool = False
+
+
+class PlanStepIn(BaseModel):
+    action: str = Field(min_length=1, max_length=120)
+    resource: str = Field(default="*", max_length=200)
+    max_times: int = Field(default=1, ge=1, le=1000)
+    note: str = Field(default="", max_length=200)
+
+
+class RunPlanRequest(BaseModel):
+    agent_id: str = Field(min_length=1, max_length=100, pattern=_AGENT_RE)
+    steps: list[PlanStepIn] = Field(min_length=1, max_length=runs.MAX_PLAN_STEPS)
+
+
+class RunFinishRequest(BaseModel):
+    agent_id: str = Field(min_length=1, max_length=100, pattern=_AGENT_RE)
+    status: Literal["completed", "failed"] = "completed"
+
+
+class RunReviewRequest(BaseModel):
+    approver_id: Optional[str] = Field(default=None, min_length=1, max_length=100)
+    # For reviewers with a registered key (AGENTOPS_REVIEWER_KEYS): Ed25519 signature over
+    # the plan's signing payload.
+    signature: Optional[str] = Field(default=None, max_length=200)
+    reason: str = Field(default="", max_length=500)
+
+
+def _run_call(fn, *args, **kwargs):
+    try:
+        return fn(*args, **kwargs)
+    except runs.RunError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
+@router.post("/runs", summary="Start an agent run (or a sub-agent run under a parent)")
+def create_run(body: RunCreateRequest, key: ApiKey = Depends(require_api_key)) -> dict[str, Any]:
+    run = _run_call(
+        runs.create,
+        key.tenant_id,
+        body.agent_id,
+        run_id=body.run_id,
+        parent_run_id=body.parent_run_id,
+        goal=body.goal,
+        limits=body.limits.model_dump(),
+        allowed_actions=body.allowed_actions,
+        require_plan=body.require_plan,
+    )
+    return run.public()
+
+
+@router.get("/runs/{run_id}", summary="A run, its budget left and the runs it delegated")
+def get_run(run_id: str, key: ApiKey = Depends(require_api_key)) -> dict[str, Any]:
+    return _run_call(runs.tree, key.tenant_id, run_id)
+
+
+@router.post("/runs/{run_id}/plan", summary="Submit the run's plan for reviewers to approve once")
+def submit_run_plan(run_id: str, body: RunPlanRequest, key: ApiKey = Depends(require_api_key)) -> dict[str, Any]:
+    run = _run_call(
+        runs.submit_plan, key.tenant_id, run_id, body.agent_id, [s.model_dump() for s in body.steps]
+    )
+    return run.public()
+
+
+@router.post("/runs/{run_id}/finish", summary="Mark the run completed or failed")
+def finish_run(run_id: str, body: RunFinishRequest, key: ApiKey = Depends(require_api_key)) -> dict[str, Any]:
+    return _run_call(runs.finish, key.tenant_id, run_id, body.agent_id, body.status).public()
+
+
+def _run_tenant(request: Request, tenant_id: Optional[str]) -> str:
+    """Signed in: the operator's tenant. Sign-in off (local only): ?tenant_id= is required."""
+    session_tenant = current_tenant_id(request)
+    if session_tenant:
+        if tenant_id and tenant_id != session_tenant:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found.")
+        return session_tenant
+    if current_operator_session(request) is not None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Your account is not bound to a tenant.")
+    if not tenant_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="tenant_id is required.")
+    return tenant_id
+
+
+def _reviewer(request: Request, approver_id: Optional[str]) -> str:
+    operator = live_ops.current_operator(request)
+    if operator is not None:
+        if approver_id and approver_id.strip().casefold() != operator:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You can only review as yourself.")
+        return operator
+    if not approver_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="approver_id is required.")
+    return approver_id.strip()
+
+
+@console_router.get("/runs", summary="Recent agent runs for the signed-in tenant")
+def console_runs(
+    request: Request, tenant_id: Optional[str] = None, limit: int = Query(default=50, ge=1, le=200)
+) -> dict[str, Any]:
+    tenant = _run_tenant(request, tenant_id)
+    return {"tenant_id": tenant, "runs": [r.public() for r in runs.recent(tenant, limit)]}
+
+
+@console_router.get("/runs/{run_id}", summary="One run with the runs it delegated")
+def console_run(run_id: str, request: Request, tenant_id: Optional[str] = None) -> dict[str, Any]:
+    return _run_call(runs.tree, _run_tenant(request, tenant_id), run_id)
+
+
+@console_router.get("/runs/{run_id}/plan/signing-payload", summary="Exact text a reviewer with a key signs")
+def console_run_plan_payload(
+    run_id: str, request: Request, tenant_id: Optional[str] = None, approver_id: Optional[str] = None
+) -> dict[str, Any]:
+    tenant = _run_tenant(request, tenant_id)
+    return _run_call(runs.plan_signing_payload, tenant, run_id, _reviewer(request, approver_id))
+
+
+@console_router.post("/runs/{run_id}/plan/approve", summary="Approve the run's plan (one reviewer's signature)")
+def console_approve_plan(
+    run_id: str, body: RunReviewRequest, request: Request, tenant_id: Optional[str] = None
+) -> dict[str, Any]:
+    tenant = _run_tenant(request, tenant_id)
+    run = _run_call(
+        runs.approve_plan, tenant, run_id, _reviewer(request, body.approver_id), signature=body.signature
+    )
+    return run.public()
+
+
+@console_router.post("/runs/{run_id}/plan/reject", summary="Reject the run's plan")
+def console_reject_plan(
+    run_id: str, body: RunReviewRequest, request: Request, tenant_id: Optional[str] = None
+) -> dict[str, Any]:
+    tenant = _run_tenant(request, tenant_id)
+    return _run_call(runs.reject_plan, tenant, run_id, _reviewer(request, body.approver_id), body.reason).public()
+
+
+@console_router.post("/runs/{run_id}/stop", summary="Kill switch: stop a run and everything it delegated")
+def console_stop_run(
+    run_id: str, body: RunReviewRequest, request: Request, tenant_id: Optional[str] = None
+) -> dict[str, Any]:
+    tenant = _run_tenant(request, tenant_id)
+    return _run_call(runs.stop, tenant, run_id, _reviewer(request, body.approver_id), body.reason).public()
 
 
 # ----------------------------------------------------------------------

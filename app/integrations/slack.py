@@ -335,7 +335,7 @@ def handle_action(payload: dict[str, Any]) -> tuple[Optional[dict[str, Any]], Op
     tenant_scope = None if reviewer.tenant == "*" else reviewer.tenant
     try:
         if action_id == APPROVE_ACTION:
-            resp = live_ops.sign_pending(approval_id, reviewer.name, tenant_id=tenant_scope)
+            resp = live_ops.sign_pending(approval_id, reviewer.name, tenant_id=tenant_scope, channel="slack")
         else:
             resp = live_ops.reject_pending(
                 approval_id, reviewer.name, f"Rejected in Slack by {reviewer.name}.", tenant_id=tenant_scope

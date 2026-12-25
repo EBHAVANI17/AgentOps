@@ -782,7 +782,8 @@
   async function decide(id, kind, reason) {
     const who = reviewerName();
     if (!consoleUser && !who) { showError('Enter your reviewer name first.'); show('approvals'); $('reviewer').focus(); return; }
-    const body = kind === 'sign' ? { signature: `sig-${who}-ok` } : { reason: reason || '' };
+    // The server signs an attestation for the reviewer; no client-side signature is needed.
+    const body = kind === 'sign' ? {} : { reason: reason || '' };
     if (!consoleUser) body.approver_id = who;
     try {
       const res = await post(`/api/v1/live/approvals/${encodeURIComponent(id)}/${kind}`, body);
@@ -959,7 +960,7 @@
       const res = await fetchJson(`/api/v1/live/approvals/${encodeURIComponent(currentApprovalId)}/sign`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         // Signed in: the server signs as the logged-in operator, so no approver_id is sent.
-        body: JSON.stringify(consoleUser ? { signature: `sig-${consoleUser}-ok` } : { approver_id: approverId, signature: `sig-${approverId}-ok` }),
+        body: JSON.stringify(consoleUser ? {} : { approver_id: approverId }),
       });
       renderResult(res);
       refreshOps();

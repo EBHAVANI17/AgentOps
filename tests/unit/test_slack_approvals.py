@@ -247,3 +247,87 @@ def test_sign_and_reject_refuse_other_tenants(slack_env):
             fn(d["approval_id"], "mallory", tenant_id="tenant-other")
         assert exc.value.status_code == 404
     assert live_ops.pending_approval_exists(d["approval_id"])
+
+
+# ---------------------------------------------------------------- agent-run plans
+def _plan_run(env, steps=None):
+    from app.guard import runs
+
+    runs.use_backend(None)
+    h = {"Authorization": f"Bearer {env.key}"}
+    run = client.post("/api/v1/guard/runs", json={"agent_id": "billing-bot", "goal": "Refund <A2>"}, headers=h).json()
+    r = client.post(
+        f"/api/v1/guard/runs/{run['run_id']}/plan",
+        json={"agent_id": "billing-bot", "steps": steps or [{"action": "payments:refund", "resource": "order://A2"}]},
+        headers=h,
+    )
+    assert r.status_code == 200, r.text
+    return run["run_id"]
+
+
+def _plan_value(env, run_id: str, version: int = 1) -> str:
+    return f"{env.tenant}|{run_id}|{version}"
+
+
+def test_plan_is_posted_and_approved_from_slack(slack_env):
+    run_id = _plan_run(slack_env)
+    method, posted = slack_env.api[-1]
+    text = json.dumps(posted)
+    assert method == "chat.postMessage" and "Plan approval needed" in text
+    assert slack.PLAN_APPROVE_ACTION in text and "payments:refund" in text and "&lt;A2&gt;" in text
+
+    assert _click("U0BOT", slack.PLAN_APPROVE_ACTION, _plan_value(slack_env, run_id)).status_code == 200
+    assert "can't approve its own plan" in _last_text(slack_env)  # the run's own agent
+    _click("U0ALICE", slack.PLAN_APPROVE_ACTION, _plan_value(slack_env, run_id))
+    assert "1 of 2 approvals" in _last_text(slack_env)
+    _click("U0ALICE", slack.PLAN_APPROVE_ACTION, _plan_value(slack_env, run_id))
+    assert "already approved" in _last_text(slack_env)
+    _click("U0BOB", slack.PLAN_APPROVE_ACTION, _plan_value(slack_env, run_id))
+    assert "Plan approved by alice, bob" in _last_text(slack_env)
+
+    from app.guard import runs
+
+    run = runs.get(slack_env.tenant, run_id)
+    assert run.plan_status == "approved"
+    records = [json.loads(v) for v in run.plan_signatures.values()]
+    assert {r["channel"] for r in records} == {"slack"}
+
+
+def test_plan_rejected_from_slack_and_scope_checked(slack_env):
+    run_id = _plan_run(slack_env)
+    _click("U0EVE", slack.PLAN_APPROVE_ACTION, _plan_value(slack_env, run_id))
+    assert "can't review runs of this tenant" in _last_text(slack_env)
+    _click("U0NOBODY", slack.PLAN_APPROVE_ACTION, _plan_value(slack_env, run_id))
+    assert "not set up as an AgentOps reviewer" in _last_text(slack_env)
+    _click("U0ALICE", slack.PLAN_APPROVE_ACTION, "garbage")
+    assert "not valid" in _last_text(slack_env)
+    _click("U0ALICE", slack.PLAN_REJECT_ACTION, _plan_value(slack_env, run_id))
+    assert "Plan rejected by alice" in _last_text(slack_env)
+
+
+def test_old_plan_message_cannot_approve_a_new_plan(slack_env):
+    from app.guard import runs
+
+    run_id = _plan_run(slack_env)
+    h = {"Authorization": f"Bearer {slack_env.key}"}
+    client.post(
+        f"/api/v1/guard/runs/{run_id}/plan",
+        json={"agent_id": "billing-bot", "steps": [{"action": "payments:refund", "max_times": 50}]},
+        headers=h,
+    )
+    _click("U0ALICE", slack.PLAN_APPROVE_ACTION, _plan_value(slack_env, run_id, 1))
+    assert "plan changed" in _last_text(slack_env)
+    assert runs.get(slack_env.tenant, run_id).plan_signatures == {}
+
+
+def test_console_plan_decision_updates_the_slack_message(slack_env):
+    run_id = _plan_run(slack_env)
+    for who in ("alice", "bob"):
+        r = client.post(
+            f"/api/v1/guard/console/runs/{run_id}/plan/approve",
+            params={"tenant_id": slack_env.tenant},
+            json={"approver_id": who},
+        )
+        assert r.status_code == 200
+    updates = [b for m, b in slack_env.api if m == "chat.update"]
+    assert updates and "Plan approved by alice, bob" in json.dumps(updates[-1])

@@ -316,6 +316,7 @@
     <div class="nav-group">Operate</div>
     <button class="nav" data-view="overview"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>Overview</button>
     <button class="nav" data-view="approvals"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.5 5.1L2 12v6a2 2 0 002 2h16a2 2 0 002-2v-6l-3.5-6.9A2 2 0 0016.7 4H7.3a2 2 0 00-1.8 1.1z"/></svg>Approvals<span class="num" id="nav-inbox">0</span></button>
+    <button class="nav" data-view="agentruns"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="12" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M8.5 6h3a3 3 0 013 3v.5M8.5 18h3a3 3 0 003-3v-.5"/></svg>Agent runs<span class="num" id="nav-plans">0</span></button>
     <button class="nav" data-view="agents"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 8V4M9 14h.01M15 14h.01"/></svg>Agents &amp; activity</button>
     <button class="nav" data-view="settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 01-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 012.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z"/></svg>Settings &amp; Admin</button>
     <div class="nav-group">Explore</div>
@@ -464,6 +465,29 @@
         <div class="actions" id="reviewer-box"><label for="reviewer" style="margin:0">Reviewing as</label><input id="reviewer" value="reviewer-alice" style="width:170px" /></div>
       </div>
       <div class="card" id="inbox-list"></div>
+    </section>
+
+    <!-- ============ AGENT RUNS ============ -->
+    <section id="view-agentruns" class="view hidden">
+      <div class="top">
+        <div><h1>Agent runs</h1><p>Whole agent runs: budgets, sub-agents, plans to approve once, and a stop switch.</p></div>
+        <div class="actions"><span id="ar-tenant-box" class="hidden"><label for="ar-tenant" style="margin:0">Tenant</label><select id="ar-tenant" style="width:190px"></select></span>
+          <button class="btn" id="ar-refresh">Refresh</button></div>
+      </div>
+      <div class="stack">
+        <div class="card">
+          <div class="card-h"><div><h2>Plans waiting for <span class="accent-txt">approval</span></h2><p>Approve once; steps inside the plan then run without asking again. Deny rules still apply.</p></div></div>
+          <div id="ar-plans"></div>
+        </div>
+        <div class="card">
+          <div class="card-h"><div><h2>Runs</h2><p>Most recent first. Steps and tokens include the run's sub-agents.</p></div></div>
+          <div class="tbl-wrap" id="ar-list"></div>
+        </div>
+        <div class="card hidden" id="ar-detail-card">
+          <div class="card-h"><div><h2 id="ar-detail-title">Run</h2><p id="ar-detail-sub"></p></div><button class="btn sm" id="ar-detail-close">Close</button></div>
+          <div class="card-b" id="ar-detail"></div>
+        </div>
+      </div>
     </section>
 
     <!-- ============ AGENTS ============ -->
@@ -670,7 +694,7 @@
 
 <dialog id="reject-dialog">
   <form method="dialog" id="reject-form">
-    <h2>Reject this request?</h2>
+    <h2 id="reject-title">Reject this request?</h2>
     <p class="muted" id="reject-what" style="font-size:13px"></p>
     <label for="reject-reason">Reason (shown to the agent and kept in the audit trail)</label>
     <textarea id="reject-reason" style="min-height:70px;font-family:inherit;font-size:14px" maxlength="500" placeholder="e.g. Not during business hours"></textarea>
@@ -738,13 +762,14 @@
   const STATUS_LABEL = { allow: 'Allowed', deny: 'Blocked', pending: 'Pending', expired: 'Expired' };
 
   /* ---------------- views ---------------- */
-  const VIEWS = ['overview', 'approvals', 'agents', 'settings', 'playground', 'runs'];
+  const VIEWS = ['overview', 'approvals', 'agentruns', 'agents', 'settings', 'playground', 'runs'];
   function show(view) {
     if (!VIEWS.includes(view)) view = 'overview';
     VIEWS.forEach(v => $('view-' + v).classList.toggle('hidden', v !== view));
     document.querySelectorAll('.nav[data-view]').forEach(b => b.classList.toggle('active', b.dataset.view === view));
     if (location.hash !== '#' + view) history.replaceState(null, '', '#' + view);
     if (view === 'runs') loadHistory();
+    if (view === 'agentruns') loadAgentRuns();
     if (view === 'settings') loadSettings();
     // Open the playground on a real run, not an empty panel.
     if (view === 'playground' && !lastRunResult) { const first = document.querySelector('#presets button'); if (first) first.click(); }
@@ -801,8 +826,12 @@
     if (r) { rejectId = r.dataset.reject; $('reject-what').textContent = r.dataset.what; $('reject-reason').value = ''; $('reject-dialog').showModal(); }
   });
   $('reject-dialog').addEventListener('close', () => {
-    if ($('reject-dialog').returnValue === 'ok' && rejectId) decide(rejectId, 'reject', $('reject-reason').value.trim());
-    rejectId = null;
+    const ok = $('reject-dialog').returnValue === 'ok';
+    const reason = $('reject-reason').value.trim();
+    if (ok && runAct) runAction(runAct.id, runAct.kind, reason);
+    else if (ok && rejectId) decide(rejectId, 'reject', reason);
+    rejectId = null; runAct = null;
+    $('reject-title').textContent = 'Reject this request?'; $('reject-ok').textContent = 'Reject request';
   });
 
   /* ---------------- agents & activity + custom SVG charts ---------------- */
@@ -903,6 +932,7 @@
       activity = act.decisions;
       renderActivity();
       $('refreshed').textContent = `Updated ${new Date().toLocaleTimeString()}`;
+      if (!$('view-agentruns').classList.contains('hidden') || consoleTenant) loadAgentRuns(true);
     } catch (err) { $('refreshed').textContent = 'Live updates paused'; }
   }
 
@@ -1067,12 +1097,138 @@
     URL.revokeObjectURL(url);
   }
 
+  /* ---------------- agent runs ---------------- */
+  let consoleTenant = null;
+  let runAct = null;
+  let openRunId = null;
+  const RUN_PILL = { active: 'info', completed: 'allow', stopped: 'deny', failed: 'deny' };
+  const PLAN_PILL = { pending: 'pending', approved: 'allow', rejected: 'deny', none: 'plain' };
+  function runTenant() { return consoleTenant || $('ar-tenant').value || ''; }
+  function runUrl(path) {
+    const t = consoleTenant ? '' : runTenant();
+    const sep = path.includes('?') ? '&' : '?';
+    return `/api/v1/guard/console/runs${path}${t ? `${sep}tenant_id=${encodeURIComponent(t)}` : ''}`;
+  }
+  function meter(used, max) {
+    const pct = max ? Math.min(100, Math.round(used / max * 100)) : 0;
+    const color = pct >= 90 ? 'var(--red)' : pct >= 70 ? 'var(--amber)' : '';
+    return `<div class="bar-row" style="grid-template-columns:minmax(60px,1fr) auto"><div class="track"><span style="width:${pct}%;${color ? `background:${color}` : ''}"></span></div><b style="font-size:12px">${esc(used)}/${esc(max)}</b></div>`;
+  }
+  function planSteps(run) {
+    return `<div class="req-payload" style="max-height:none">${run.plan.map((p, i) => `${i + 1}. <b>${esc(p.action)}</b>${p.resource && p.resource !== '*' ? ` on ${esc(p.resource)}` : ''} · up to ${esc(p.max_times)}×${run.plan_status === 'approved' ? ` (used ${esc(p.used)})` : ''}${p.note ? ` — ${esc(p.note)}` : ''}`).join('<br/>')}</div>`;
+  }
+  function planItem(run) {
+    const signed = run.plan_approvers || [];
+    const mine = consoleUser && signed.includes(consoleUser);
+    const bars = Array.from({ length: run.plan_quorum }, (_, i) => `<i class="${i < signed.length ? 'on' : ''}"></i>`).join('');
+    return `<div class="req">
+      <div class="req-top"><div class="req-who"><b>${esc(run.agent_id)}</b> plans ${esc(run.plan.length)} step${run.plan.length === 1 ? '' : 's'}${run.goal ? ` to <i>${esc(run.goal)}</i>` : ''}</div>
+        <span class="quorum">${bars}<span class="muted" style="font-size:12px;margin-left:4px">${signed.length}/${esc(run.plan_quorum)}</span></span></div>
+      <div class="req-meta"><span>Run ${esc(run.run_id)}</span><span>Plan v${esc(run.plan_version)}</span>${signed.length ? `<span>Approved by ${esc(signed.join(', '))}</span>` : ''}</div>
+      ${planSteps(run)}
+      <div class="req-acts"><button class="btn ok sm" data-run-act="approve" data-run="${esc(run.run_id)}" ${mine ? 'disabled title="You already approved this plan"' : ''}>Approve plan</button>
+        <button class="btn danger sm" data-run-act="reject" data-run="${esc(run.run_id)}" data-what="${esc(run.agent_id + ' · ' + run.run_id)}">Reject</button></div>
+    </div>`;
+  }
+  function runRow(run) {
+    const depth = run.depth ? `<span class="sub">sub-agent · level ${esc(run.depth)} of ${esc(run.root_run_id)}</span>` : '';
+    return `<tr><td data-l="Run"><b>${esc(run.goal || run.run_id)}</b><span class="sub">${esc(run.run_id)}</span>${depth}</td>
+      <td data-l="Agent">${esc(run.agent_id)}</td>
+      <td data-l="Status"><span class="pill ${RUN_PILL[run.status] || 'plain'}">${esc(run.status)}</span>${run.denied_steps ? `<span class="sub">${esc(run.denied_steps)} blocked</span>` : ''}</td>
+      <td data-l="Steps" style="min-width:130px">${meter(run.steps, run.max_steps)}</td>
+      <td data-l="Tokens" style="min-width:130px">${meter(run.tokens, run.max_tokens)}</td>
+      <td data-l="Plan"><span class="pill ${PLAN_PILL[run.plan_status] || 'plain'}">${esc(run.plan_status === 'none' ? (run.require_plan ? 'required' : 'none') : run.plan_status)}</span></td>
+      <td data-l="Started" class="nowrap muted">${esc(ago(run.created_at))}</td>
+      <td data-l="" class="nowrap"><button class="btn sm" data-run-open="${esc(run.run_id)}">Open</button>
+        ${run.status === 'active' ? `<button class="btn danger sm" data-run-act="stop" data-run="${esc(run.run_id)}" data-what="${esc(run.agent_id + ' · ' + run.run_id)}">Stop</button>` : ''}</td></tr>`;
+  }
+  function runTree(node) {
+    const kids = (node.children || []).map(runTree).join('');
+    const scope = node.allowed_actions.length ? node.allowed_actions.map(a => `<span class="tag">${esc(a)}</span>`).join(' ') : '<span class="muted">any action</span>';
+    return `<div style="border-left:3px solid var(--line-strong);padding:8px 0 8px 14px;margin:6px 0">
+      <div class="req-top"><div class="req-who"><b>${esc(node.agent_id)}</b> · ${esc(node.run_id)} <span class="pill ${RUN_PILL[node.status] || 'plain'}">${esc(node.status)}</span></div></div>
+      <div class="req-meta"><span>${esc(node.steps)}/${esc(node.max_steps)} steps</span><span>${esc(node.tokens)}/${esc(node.max_tokens)} tokens</span><span>${esc(node.remaining.seconds)} s left</span><span>max ${esc(node.max_repeats)} repeats</span>${node.stop_reason ? `<span>Stopped by ${esc(node.stopped_by)}: ${esc(node.stop_reason)}</span>` : ''}</div>
+      <div class="req-meta"><span>May do:</span> ${scope}</div>
+      ${node.plan.length ? planSteps(node) : ''}
+      ${kids ? `<div style="margin-left:6px">${kids}</div>` : ''}
+    </div>`;
+  }
+  async function openRun(id) {
+    openRunId = id;
+    try {
+      const tree = await fetchJson(runUrl(`/${encodeURIComponent(id)}`));
+      $('ar-detail-title').textContent = tree.goal || tree.run_id;
+      $('ar-detail-sub').textContent = `${tree.agent_id} · started ${ago(tree.created_at)} · ${tree.decisions.length} recent decisions`;
+      $('ar-detail').innerHTML = runTree(tree);
+      $('ar-detail-card').classList.remove('hidden');
+    } catch (err) { showError(err.message); }
+  }
+  async function loadAgentRuns(quiet) {
+    if (!consoleTenant && !$('ar-tenant').options.length) {
+      try {
+        const keys = (await fetchJson('/api/v1/guard/console/keys')).keys;
+        [...new Set(keys.map(k => k.tenant_id))].sort().forEach(t => $('ar-tenant').add(new Option(t, t)));
+      } catch (err) { /* shown below */ }
+    }
+    if (!runTenant()) {
+      $('ar-plans').innerHTML = empty('No tenant', 'Sign in with an account bound to a tenant, or configure an API key.');
+      $('ar-list').innerHTML = '';
+      return;
+    }
+    try {
+      const items = (await fetchJson(runUrl('?limit=100'))).runs;
+      const plans = items.filter(r => r.plan_status === 'pending' && r.status === 'active');
+      $('nav-plans').textContent = plans.length;
+      $('nav-plans').classList.toggle('hot', plans.length > 0);
+      $('ar-plans').innerHTML = plans.length ? plans.map(planItem).join('') : empty('No plans waiting', 'Agents submit plans with <code>run.submit_plan([...])</code>; they show up here for approval.');
+      $('ar-list').innerHTML = items.length
+        ? `<table class="stack-tbl"><thead><tr><th>Run</th><th>Agent</th><th>Status</th><th>Steps</th><th>Tokens</th><th>Plan</th><th>Started</th><th></th></tr></thead><tbody>${items.map(runRow).join('')}</tbody></table>`
+        : empty('No agent runs yet', 'Start one with <code>guard.start_run("goal", max_steps=40)</code> and send its checks with the run.');
+      if (openRunId && !quiet) openRun(openRunId);
+      if (!quiet) showError(null);
+    } catch (err) { if (!quiet) showError(err.message); }
+  }
+  async function runAction(id, kind, reason) {
+    const who = reviewerName();
+    if (!consoleUser && !who) { showError('Enter your reviewer name on the Approvals page first.'); return; }
+    const body = { reason: reason || '' };
+    if (!consoleUser) body.approver_id = who;
+    const path = kind === 'stop' ? 'stop' : `plan/${kind}`;
+    try {
+      const run = await post(runUrl(`/${encodeURIComponent(id)}/${path}`), body);
+      toast(kind === 'stop' ? 'Run stopped, with everything it delegated.'
+        : kind === 'reject' ? 'Plan rejected.'
+        : run.plan_status === 'approved' ? 'Plan approved. The agent can go ahead.' : 'Approval recorded. One more reviewer needed.');
+      showError(null);
+    } catch (err) { showError(err.message); }
+    loadAgentRuns();
+  }
+  document.addEventListener('click', e => {
+    const o = e.target.closest('[data-run-open]');
+    if (o) { openRun(o.dataset.runOpen); return; }
+    const a = e.target.closest('[data-run-act]');
+    if (!a) return;
+    const kind = a.dataset.runAct;
+    if (kind === 'approve') { a.disabled = true; runAction(a.dataset.run, 'approve'); return; }
+    runAct = { id: a.dataset.run, kind };
+    $('reject-title').textContent = kind === 'stop' ? 'Stop this run?' : 'Reject this plan?';
+    $('reject-ok').textContent = kind === 'stop' ? 'Stop run' : 'Reject plan';
+    $('reject-what').textContent = a.dataset.what + (kind === 'stop' ? ' — its sub-agents are stopped too.' : '');
+    $('reject-reason').value = '';
+    $('reject-dialog').showModal();
+  });
+  $('ar-refresh').addEventListener('click', () => loadAgentRuns());
+  $('ar-tenant').addEventListener('change', () => { openRunId = null; $('ar-detail-card').classList.add('hidden'); loadAgentRuns(); });
+  $('ar-detail-close').addEventListener('click', () => { openRunId = null; $('ar-detail-card').classList.add('hidden'); });
+
   /* ---------------- session + boot ---------------- */
   async function loadConsoleUser() {
     try {
       const me = await fetchJson('/api/v1/console/me');
-      if (!me.auth_enabled || !me.username) return;
+      if (!me.auth_enabled || !me.username) { $('ar-tenant-box').classList.remove('hidden'); return; }
       consoleUser = me.username;
+      consoleTenant = me.tenant_id || null;
+      if (!consoleTenant) $('ar-tenant-box').classList.remove('hidden');
       $('user-name').textContent = me.username;
       $('user-initial').textContent = me.username.slice(0, 1).toUpperCase();
       $('user-box').classList.remove('hidden');

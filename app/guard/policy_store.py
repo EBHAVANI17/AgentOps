@@ -73,6 +73,10 @@ def get_tenant_policy(tenant_id: str) -> TenantGuardPolicy:
     from app.db.session import tenant_session
 
     defaults = env_defaults()
+    from app.security import demo
+
+    if demo.is_demo_tenant(tenant_id):
+        defaults = demo.policy(defaults)
     try:
         with tenant_session(tenant_id) as session:
             row = session.execute(
@@ -92,7 +96,7 @@ def get_tenant_policy(tenant_id: str) -> TenantGuardPolicy:
             deny_prefixes=defaults.deny_prefixes,
             approval_required_prefixes=defaults.approval_required_prefixes,
             allowed_regions=defaults.allowed_regions,
-            source="env",
+            source=defaults.source,
             arg_rules=defaults.arg_rules,
             arg_rules_error=defaults.arg_rules_error,
             pii=defaults.pii,
@@ -106,7 +110,7 @@ def get_tenant_policy(tenant_id: str) -> TenantGuardPolicy:
             deny_prefixes=defaults.deny_prefixes,
             approval_required_prefixes=defaults.approval_required_prefixes,
             allowed_regions=defaults.allowed_regions,
-            source="env",
+            source=defaults.source,
             arg_rules=defaults.arg_rules,
             arg_rules_error=defaults.arg_rules_error,
             pii=defaults.pii,

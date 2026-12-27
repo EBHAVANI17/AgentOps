@@ -381,6 +381,53 @@ def console_login(body: ConsoleLoginRequest, request: Request, response: Respons
     }
 
 
+@app.get("/api/v1/console/demo", tags=["Console Auth"], summary="Whether the one-click demo login is on")
+def console_demo_enabled() -> dict[str, Any]:
+    _require_console_enabled()
+    from app.security import demo
+
+    return {"enabled": demo.enabled() and operator_auth.auth_enabled()}
+
+
+@app.post("/api/v1/console/demo-login", tags=["Console Auth"], summary="One-click, read-only demo sign-in")
+def console_demo_login(request: Request, response: Response) -> dict[str, Any]:
+    _require_console_enabled()
+    from app import shared_state
+    from app.security import demo
+
+    if not demo.enabled() or not operator_auth.auth_enabled():
+        raise StarletteHTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="The demo is not available.")
+    if not operator_auth._same_origin(request):
+        raise StarletteHTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-site request refused.")
+    client_ip = request.client.host if request.client else "unknown"
+    allowed, retry = shared_state.throttle(f"demo-login:{client_ip}", 20, 3600)
+    if not allowed:
+        raise StarletteHTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many demo sign-ins from here. Try again later.",
+            headers={"Retry-After": str(retry)},
+        )
+    marker = demo.session_marker()
+    token, max_age = operator_auth.issue_session(
+        demo.DEMO_USER,
+        password_hash=marker or "",
+        tenant_id=demo.tenant(),
+        role=demo.ROLE,
+        source=demo.SOURCE,
+        max_age=demo.session_minutes() * 60,
+    )
+    response.set_cookie(
+        operator_auth.SESSION_COOKIE, token, max_age=max_age, httponly=True,
+        samesite="strict", secure=operator_auth.cookie_secure(), path="/",
+    )
+    import threading
+
+    # Fresh sample activity (at most every 15 minutes); the dashboard picks it up as it refreshes.
+    threading.Thread(target=demo.seed, name="demo-seed", daemon=True).start()
+    return {"username": demo.DEMO_USER, "tenant_id": demo.tenant(), "role": demo.ROLE, "demo": True,
+            "expires_in": max_age}
+
+
 @app.post("/api/v1/console/logout", status_code=status.HTTP_204_NO_CONTENT, tags=["Console Auth"], summary="Operator sign-out")
 def console_logout(response: Response) -> None:
     response.delete_cookie(operator_auth.SESSION_COOKIE, path="/", samesite="strict")
@@ -395,6 +442,7 @@ def console_me(request: Request) -> dict[str, Any]:
         "username": session.username if session else None,
         "tenant_id": session.tenant_id if session else None,
         "role": session.role if session else None,
+        "demo": bool(session and session.source == "demo"),
         "accounts_configured": operator_auth.accounts_configured(),
     }
 

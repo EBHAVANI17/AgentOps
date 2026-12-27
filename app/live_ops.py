@@ -1074,7 +1074,23 @@ def _continue_after_approval(
 
 
 @router.post("/api/v1/live/run", response_model=LiveRunResponse, summary="Execute Live AgentOps Pipeline")
-def execute_live_run(req: LiveRunRequest) -> LiveRunResponse:
+def execute_live_run(req: LiveRunRequest, request: Request) -> LiveRunResponse:
+    from app.security import operator_auth as _auth
+
+    session = _auth.current_operator_session(request)
+    if session is not None and session.source == "demo" and session.tenant_id:
+        # Demo visitors may try the playground, but only inside the demo tenant, and not endlessly.
+        from app import shared_state
+
+        ip = request.client.host if request.client else "unknown"
+        allowed, retry = shared_state.throttle(f"demo-run:{ip}", 60, 3600)
+        if not allowed:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Demo playground limit reached. Try again later.",
+                headers={"Retry-After": str(retry)},
+            )
+        req = req.model_copy(update={"tenant_id": session.tenant_id})
     _purge_expired_pending()
     return run_pipeline(req, _DEFAULT_RUNTIME)
 

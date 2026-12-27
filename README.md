@@ -105,6 +105,23 @@ DB operators from `create_tenant_user.py` do not need `AGENTOPS_DASHBOARD_USERS`
 - `AGENTOPS_DASHBOARD_AUTH=off` removes the sign-in for a local demo only. Without a session secret,
   a random one is used and every restart signs everyone out.
 
+
+#### One-click demo login
+
+For pitches and visitors: set `AGENTOPS_DEMO_LOGIN=on` and the login page shows **Try the live
+demo**. One click signs the visitor in, without an account, to a separate tenant
+(`AGENTOPS_DEMO_TENANT`, default `demo-bank`) filled with sample activity: a blocked data
+export, a blocked `db:drop_table`, a redacted card number, a £5,000 refund waiting for two
+reviewers, an agent run with a plan to approve, and a loop that was stopped.
+
+- **Read-only.** Approve, reject, stop, saving settings, keys and invites all answer 403. The
+  playground still works, but its runs are forced into the demo tenant and capped at 60 an hour
+  per visitor.
+- **Walled off.** The demo session only sees the demo tenant and never posts to Slack.
+- **Short-lived.** Sessions last `AGENTOPS_DEMO_SESSION_MINUTES` (default 120). Turning
+  `AGENTOPS_DEMO_LOGIN` off ends every demo session at once.
+- Sample activity is added again at most every 15 minutes, and demo sign-ins are capped at 20 an
+  hour per IP, so the demo can't be used to flood the database.
 ### Eval loop (`/evals`) and overview (`/architecture`)
 
 `/evals` tests the governance pipeline against a fixed set of cases, so a guardrail change can

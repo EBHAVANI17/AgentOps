@@ -214,10 +214,11 @@ def issue_session(
     tenant_id: Optional[str] = None,
     role: Optional[str] = None,
     source: str = "env",
+    max_age: Optional[int] = None,
 ) -> Tuple[str, int]:
     user = username.casefold()
     now = int(time.time())
-    max_age = int(session_hours() * 3600)
+    max_age = int(max_age if max_age is not None else session_hours() * 3600)
     body: dict = {
         "u": user,
         "iat": now,
@@ -236,6 +237,10 @@ def issue_session(
 def _password_hash_for_session(data: dict) -> Optional[str]:
     user = data.get("u") or ""
     source = str(data.get("src") or "env")
+    if source == "demo":
+        from app.security import demo
+
+        return demo.session_marker() if user == demo.DEMO_USER else None
     if source == "db":
         from app.security.tenancy import lookup_operator
 
@@ -386,7 +391,14 @@ def require_operator(request: Request) -> Optional[str]:
         return None
     if request.method not in {"GET", "HEAD", "OPTIONS"} and not _same_origin(request):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-site request refused.")
-    user = current_operator(request)
-    if user is None:
+    session = current_operator_session(request)
+    if session is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Sign in to the AgentOps console.")
-    return user
+    if session.source == "demo" and request.method not in {"GET", "HEAD", "OPTIONS"}:
+        # Only the playground is open to demo visitors; its runs are forced into the demo tenant.
+        if request.url.path != "/api/v1/live/run":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="This is the read-only demo. Create an account to approve, reject or change settings.",
+            )
+    return session.username

@@ -4,81 +4,177 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AgentOps sign in</title>
-  <meta name="claude:search" content="Sign-in page for the AgentOps console. A username and password form beside a panel showing a governed agent request moving through policy and approval checkpoints. Also called a login screen." />
+  <meta name="claude:search" content="Sign-in page for the AgentOps console. A username and password form with a one-click read-only demo button, beside a dark panel showing an agent's actions being allowed, redacted, blocked and sent for approval. Also called a login screen." />
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232563eb'/%3E%3Cpath d='M9 22l7-13 7 13M12 17h8' stroke='white' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap" />
   <link rel="stylesheet" href="/assets/console.css" />
   <style>
-    html, body { min-height: 100%; }
-    .split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); min-height: 100vh; }
-    .pane { display: grid; place-items: center; padding: 32px 24px; background: var(--app); }
-    .auth-card { width: 100%; max-width: 430px; background: var(--surface); border: 1px solid var(--line); border-radius: 22px; padding: 32px; box-shadow: var(--shadow-lg); }
-    .auth-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 22px; }
+    html, body { min-height: 100%; background: var(--surface); }
+    .split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); min-height: 100vh; }
+
+    /* Left: the form */
+    .pane { display: grid; grid-template-rows: auto 1fr auto; padding: 28px clamp(24px, 5vw, 64px); background: var(--surface); }
+    .pane-top { display: flex; align-items: center; justify-content: space-between; }
     .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 17px; letter-spacing: -.02em; color: var(--ink); }
     .back-link { font-size: 13px; font-weight: 600; color: var(--muted); }
     .back-link:hover { color: var(--blue); }
-    .auth-switch { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; background: var(--sunken); padding: 4px; border-radius: 12px; border: 1px solid var(--line); margin-bottom: 20px; }
-    .auth-switch a { text-align: center; padding: 8px 12px; border-radius: 9px; font-size: 13.5px; font-weight: 600; color: var(--muted); }
-    .auth-switch a.active { background: var(--surface); color: var(--blue-ink); box-shadow: var(--shadow); }
-    form h1 { font-size: 24px; margin-bottom: 6px; }
-    form > p { color: var(--muted); margin-bottom: 16px; font-size: 13.5px; }
-    input { padding: 11px 12px; font-size: 15px; }
-    .foot { margin-top: 18px; font-size: 12.5px; color: var(--muted); text-align: center; }
-    .art { position: relative; overflow: hidden; display: grid; align-content: center; gap: 22px; padding: 48px clamp(24px, 5vw, 72px); color: #fff;
-           background: var(--grad-hero); }
-    .art-poly { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; opacity: .22; }
-    .art > :not(.art-poly) { position: relative; z-index: 1; }
-    .art h2 { color: #fff; font-size: clamp(24px, 2.6vw, 32px); line-height: 1.15; max-width: 20ch; }
-    .art > p { color: #dbe7ff; max-width: 46ch; font-size: 15px; }
-    .flow { background: rgba(255,255,255,.96); color: var(--ink); border-radius: 14px; box-shadow: 0 24px 60px -20px rgba(0,0,0,.45); max-width: 470px; overflow: hidden; }
-    .flow-h { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 12px 16px; border-bottom: 1px solid var(--line); font-size: 13px; }
-    .flow-h b { font-family: var(--mono); font-size: 12.5px; font-weight: 500; }
-    .flow ol { list-style: none; margin: 0; padding: 8px 16px 14px; }
-    .flow li { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 7px 0; font-size: 13.5px; color: var(--ink-2); }
-    .flow li i { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; background: var(--green-soft); color: var(--green-ink); font-style: normal; font-size: 12px; font-weight: 700; }
-    .flow li.wait i { background: var(--amber-soft); color: var(--amber-ink); }
-    @media (max-width: 860px) { .split { grid-template-columns: minmax(0, 1fr); } .art { order: -1; padding: 28px 20px; } .flow, .art > p { display: none; } }
+    .form-wrap { width: 100%; max-width: 380px; margin: 0 auto; align-self: center; padding: 40px 0; }
+    .form-wrap h1 { font-size: 30px; letter-spacing: -.03em; margin: 0 0 8px; }
+    .lede { color: var(--muted); margin: 0 0 26px; font-size: 14.5px; line-height: 1.55; }
+
+    .demo-btn { display: flex; align-items: center; gap: 14px; width: 100%; text-align: left; cursor: pointer;
+                padding: 14px 16px; border-radius: 14px; border: 1px solid #bfdbfe; color: var(--ink);
+                background: linear-gradient(135deg, #f5f9ff 0%, #eaf3ff 100%); font: inherit;
+                transition: border-color .15s, box-shadow .15s, transform .05s; }
+    .demo-btn:hover { border-color: var(--blue); box-shadow: 0 10px 24px -12px rgba(29,127,243,.55); }
+    .demo-btn:active { transform: translateY(1px); }
+    .demo-btn:disabled { opacity: .6; cursor: progress; }
+    .demo-ico { flex: none; width: 38px; height: 38px; border-radius: 11px; display: grid; place-items: center;
+                background: var(--grad-card); color: #fff; box-shadow: 0 6px 14px -6px rgba(37,99,235,.7); }
+    .demo-txt { display: grid; gap: 2px; min-width: 0; }
+    .demo-txt b { font-size: 14.5px; font-weight: 600; }
+    .demo-txt span { font-size: 12.5px; color: var(--muted); }
+    .demo-arrow { margin-left: auto; color: var(--blue); font-size: 18px; font-weight: 600; }
+    .or { display: flex; align-items: center; gap: 12px; margin: 22px 0; color: var(--muted); font-size: 12px;
+          font-weight: 600; text-transform: uppercase; letter-spacing: .08em; }
+    .or::before, .or::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+
+    label { font-size: 13px; font-weight: 600; color: var(--ink-2); }
+    input { padding: 12px 13px; font-size: 15px; border-radius: 11px; }
+    .pw-row { position: relative; }
+    .pw-row input { padding-right: 64px; }
+    .pw-toggle { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); border: 0; background: none;
+                 color: var(--muted); font: 600 12.5px/1 inherit; padding: 8px; cursor: pointer; border-radius: 8px; }
+    .pw-toggle:hover { color: var(--blue); background: var(--sunken); }
+    #submit { margin-top: 22px; padding: 13px 16px; font-size: 14.5px; border-radius: 11px; }
+    .alt { margin-top: 22px; text-align: center; font-size: 13.5px; color: var(--muted); }
+    .alt a { font-weight: 600; }
+    .pane-foot { display: flex; gap: 18px; flex-wrap: wrap; justify-content: center; font-size: 12px; color: var(--muted); }
+    .pane-foot span::before { content: "●"; color: var(--green); margin-right: 6px; font-size: 9px; vertical-align: 1px; }
+
+    /* Right: what AgentOps does */
+    .art { position: relative; overflow: hidden; display: grid; align-content: center; gap: 26px;
+           padding: 56px clamp(28px, 5vw, 80px); color: #e2e8f0;
+           background: radial-gradient(1200px 600px at 110% -10%, rgba(56,189,248,.35), transparent 60%),
+                       radial-gradient(900px 500px at -20% 120%, rgba(29,127,243,.45), transparent 60%),
+                       #0b1324; }
+    .art::before { content: ""; position: absolute; inset: 0; pointer-events: none; opacity: .5;
+                   background-image: linear-gradient(rgba(148,163,184,.08) 1px, transparent 1px),
+                                     linear-gradient(90deg, rgba(148,163,184,.08) 1px, transparent 1px);
+                   background-size: 36px 36px;
+                   mask-image: radial-gradient(ellipse at 50% 45%, #000 30%, transparent 75%); }
+    .art > * { position: relative; }
+    .eyebrow { display: inline-flex; align-items: center; gap: 8px; width: fit-content; padding: 6px 12px; border-radius: 999px;
+               background: rgba(56,189,248,.12); border: 1px solid rgba(56,189,248,.3); color: #7dd3fc;
+               font-size: 12px; font-weight: 600; letter-spacing: .02em; }
+    .eyebrow i { width: 7px; height: 7px; border-radius: 50%; background: #22d3ee; box-shadow: 0 0 0 4px rgba(34,211,238,.18); animation: pulse 2s infinite; }
+    .art h2 { color: #fff; font-size: clamp(28px, 3vw, 40px); line-height: 1.1; letter-spacing: -.035em; max-width: 17ch; margin: 0; }
+    .art h2 em { font-style: normal; background: linear-gradient(90deg, #38bdf8, #a5b4fc); -webkit-background-clip: text; background-clip: text; color: transparent; }
+    .art > p { color: #94a3b8; max-width: 48ch; font-size: 15px; line-height: 1.6; margin: 0; }
+
+    .feed { max-width: 520px; border-radius: 16px; overflow: hidden; background: rgba(15,23,42,.72);
+            border: 1px solid rgba(148,163,184,.18); box-shadow: 0 30px 80px -30px rgba(0,0,0,.8); backdrop-filter: blur(8px); }
+    .feed-h { display: flex; justify-content: space-between; align-items: center; padding: 12px 16px;
+              border-bottom: 1px solid rgba(148,163,184,.14); font-size: 12.5px; color: #94a3b8; }
+    .feed-h b { color: #e2e8f0; font-weight: 600; }
+    .live { display: inline-flex; align-items: center; gap: 6px; color: #4ade80; font-weight: 600; }
+    .live::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: #4ade80; animation: pulse 1.6s infinite; }
+    .feed ol { list-style: none; margin: 0; padding: 6px 0; }
+    .feed li { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 10px 16px;
+               opacity: 0; transform: translateY(6px); animation: rise .5s ease forwards; }
+    .feed li:nth-child(1) { animation-delay: .15s; } .feed li:nth-child(2) { animation-delay: .5s; }
+    .feed li:nth-child(3) { animation-delay: .85s; } .feed li:nth-child(4) { animation-delay: 1.2s; }
+    .feed li + li { border-top: 1px dashed rgba(148,163,184,.12); }
+    .ic { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; font-size: 13px; font-weight: 700; }
+    .ic.ok { background: rgba(74,222,128,.14); color: #4ade80; }
+    .ic.warn { background: rgba(251,191,36,.14); color: #fbbf24; }
+    .ic.bad { background: rgba(248,113,113,.14); color: #f87171; }
+    .ic.wait { background: rgba(56,189,248,.14); color: #38bdf8; }
+    .what { min-width: 0; }
+    .what code { background: none; border: 0; padding: 0; display: block; font-family: var(--mono); font-size: 12.5px; color: #e2e8f0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .what small { display: block; font-size: 12px; color: #94a3b8; margin-top: 2px; }
+    .tag { font-size: 11.5px; font-weight: 600; padding: 4px 9px; border-radius: 999px; white-space: nowrap; }
+    .tag.ok { background: rgba(74,222,128,.12); color: #86efac; }
+    .tag.warn { background: rgba(251,191,36,.12); color: #fcd34d; }
+    .tag.bad { background: rgba(248,113,113,.12); color: #fca5a5; }
+    .tag.wait { background: rgba(56,189,248,.12); color: #7dd3fc; }
+
+    .stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; max-width: 520px; }
+    .stats div { padding: 14px; border-radius: 12px; background: rgba(148,163,184,.06); border: 1px solid rgba(148,163,184,.12); }
+    .stats b { display: block; color: #fff; font-size: 20px; letter-spacing: -.02em; }
+    .stats span { font-size: 12px; color: #94a3b8; }
+
+    @keyframes rise { to { opacity: 1; transform: none; } }
+    @keyframes pulse { 50% { opacity: .35; } }
+    @media (prefers-reduced-motion: reduce) { .feed li { animation: none; opacity: 1; transform: none; } .eyebrow i, .live::before { animation: none; } }
+    @media (max-width: 920px) {
+      .split { grid-template-columns: minmax(0, 1fr); }
+      .art { display: none; }
+      .form-wrap { padding: 32px 0; }
+    }
   </style>
 </head>
 <body>
   <div class="split">
-    <div class="pane">
-      <div class="auth-card">
-        <div class="auth-top">
-          <a class="brand" href="/landing"><svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#1d7ff3"/><path d="M9 22l7-13 7 13M12 17h8" stroke="#fff" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>AgentOps</a>
-          <a class="back-link" href="/landing">← Landing</a>
+    <main class="pane">
+      <div class="pane-top">
+        <a class="brand" href="/landing"><svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#1d7ff3"/><path d="M9 22l7-13 7 13M12 17h8" stroke="#fff" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>AgentOps</a>
+        <a class="back-link" href="/landing">← Back to site</a>
+      </div>
+
+      <div class="form-wrap">
+        <h1>Welcome back</h1>
+        <p class="lede">Sign in to review approvals, watch what your agents are doing and change the rules they follow.</p>
+
+        <div id="demo-block" class="hidden">
+          <button type="button" class="demo-btn" id="demo-btn">
+            <span class="demo-ico" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg></span>
+            <span class="demo-txt"><b id="demo-label">Try the live demo</b><span>One click, no account. Sample bank data, view only.</span></span>
+            <span class="demo-arrow" aria-hidden="true">→</span>
+          </button>
+          <div class="or">or sign in</div>
         </div>
-        <div class="auth-switch" id="auth-switch">
-          <a class="active" href="/login">Sign in</a>
-          <a id="reg-tab" href="/signup">Register</a>
-        </div>
+
         <form id="login-form" novalidate>
-          <h1>Welcome back</h1>
-          <p>Sign in to review approvals, watch agent activity and run evals.</p>
           <label for="username">Username</label>
-          <input id="username" name="username" autocomplete="username" required maxlength="64" />
+          <input id="username" name="username" autocomplete="username" required maxlength="64" placeholder="you@company" />
           <label for="password">Password</label>
-          <input id="password" name="password" type="password" autocomplete="current-password" required maxlength="256" />
-          <button type="submit" class="btn primary block" id="submit" style="margin-top:20px">Sign in</button>
+          <div class="pw-row">
+            <input id="password" name="password" type="password" autocomplete="current-password" required maxlength="256" placeholder="••••••••" />
+            <button type="button" class="pw-toggle" id="pw-toggle" aria-label="Show password">Show</button>
+          </div>
+          <button type="submit" class="btn primary block" id="submit">Sign in</button>
           <div id="error" class="banner err hidden" role="alert" style="margin:14px 0 0"></div>
         </form>
+
+        <p class="alt hidden" id="reg-line">New to AgentOps? <a href="/signup">Create an account</a></p>
       </div>
-    </div>
-    <div class="art" aria-hidden="true">
-      <svg class="art-poly" viewBox="0 0 800 900" preserveAspectRatio="none"><polygon points="0,900 320,520 680,900" fill="#fff" fill-opacity=".28"/><polygon points="320,520 800,320 800,900" fill="#fff" fill-opacity=".18"/><polygon points="0,240 420,90 320,520" fill="#fff" fill-opacity=".12"/></svg>
-      <h2>Every agent action, checked before it happens.</h2>
-      <p>Policy, secret scrubbing, region rules and two-person approval for anything risky, with a tamper-evident record of what was decided and why.</p>
-      <div class="flow">
-        <div class="flow-h"><span><b>billing-bot</b> → refund_order</span><span class="pill pending">Pending</span></div>
+
+      <div class="pane-foot"><span>Tenant-isolated</span><span>Tamper-evident audit</span><span>Two-person approval</span></div>
+    </main>
+
+    <aside class="art" aria-hidden="true">
+      <span class="eyebrow"><i></i>Guardrails for AI agents</span>
+      <h2>Every agent action, <em>checked before it happens.</em></h2>
+      <p>AgentOps sits between your agents and your systems. Risky actions wait for two people, personal data is scrubbed, data can't leave for unknown places, and every decision is signed into a record no one can quietly edit.</p>
+
+      <div class="feed">
+        <div class="feed-h"><span><b>support-agent</b> · last minute</span><span class="live">Live</span></div>
         <ol>
-          <li><i>✓</i>Identity bound to tenant-acme<span class="pill PASSED">Passed</span></li>
-          <li><i>✓</i>Card number removed from payload<span class="pill REDACTED">Redacted</span></li>
-          <li><i>✓</i>Policy and region checks<span class="pill PASSED">Passed</span></li>
-          <li class="wait"><i>1</i>Waiting for a second reviewer<span class="pill pending">1 of 2</span></li>
+          <li><span class="ic ok">✓</span><span class="what"><code>crm.lookup customer/2201</code><small>Inside policy and budget</small></span><span class="tag ok">Allowed</span></li>
+          <li><span class="ic warn">✱</span><span class="what"><code>slack.post "card 4111 •••• 1111"</code><small>Card number removed before sending</small></span><span class="tag warn">Redacted</span></li>
+          <li><span class="ic bad">✕</span><span class="what"><code>http.post paste.evil.example</code><small>Not an approved destination</small></span><span class="tag bad">Blocked</span></li>
+          <li><span class="ic wait">2</span><span class="what"><code>payments.refund £5,000</code><small>Over £500: needs two reviewers</small></span><span class="tag wait">1 of 2</span></li>
         </ol>
       </div>
-    </div>
+
+      <div class="stats">
+        <div><b>1 call</b><span>before each action</span></div>
+        <div><b>2-of-2</b><span>approval for risky steps</span></div>
+        <div><b>Signed</b><span>audit you can verify</span></div>
+      </div>
+    </aside>
   </div>
   <script>
     {
@@ -88,17 +184,50 @@
       const form = document.getElementById('login-form');
       const errorBox = document.getElementById('error');
       const button = document.getElementById('submit');
-      fetch('/api/v1/console/signup/enabled').then(r => r.json()).then(d => {
-        // With sign-up off there is nothing to switch to: hide the whole tab bar, not half of it.
-        if (!d.enabled) document.getElementById('auth-switch').classList.add('hidden');
-      }).catch(() => {});
+      const demoBtn = document.getElementById('demo-btn');
+      const pw = document.getElementById('password');
       const showError = msg => { errorBox.textContent = msg; errorBox.classList.toggle('hidden', !msg); };
+      const detailOf = async (r, fallback) => {
+        try { const body = await r.json(); if (body && body.detail) return String(body.detail); } catch {}
+        return fallback;
+      };
+
+      fetch('/api/v1/console/signup/enabled').then(r => r.json()).then(d => {
+        if (d.enabled) document.getElementById('reg-line').classList.remove('hidden');
+      }).catch(() => {});
+      fetch('/api/v1/console/demo').then(r => r.json()).then(d => {
+        if (d.enabled) document.getElementById('demo-block').classList.remove('hidden');
+      }).catch(() => {});
+
+      document.getElementById('pw-toggle').addEventListener('click', e => {
+        const show = pw.type === 'password';
+        pw.type = show ? 'text' : 'password';
+        e.currentTarget.textContent = show ? 'Hide' : 'Show';
+        e.currentTarget.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
+        pw.focus();
+      });
+
+      demoBtn.addEventListener('click', async () => {
+        showError('');
+        demoBtn.disabled = true;
+        document.getElementById('demo-label').textContent = 'Opening the demo…';
+        try {
+          const r = await fetch('/api/v1/console/demo-login', { method: 'POST', credentials: 'same-origin' });
+          if (r.ok) { location.replace('/'); return; }
+          showError(await detailOf(r, `The demo could not start (HTTP ${r.status}).`));
+        } catch {
+          showError('Could not reach the server.');
+        }
+        demoBtn.disabled = false;
+        document.getElementById('demo-label').textContent = 'Try the live demo';
+      });
+
       document.getElementById('username').focus();
       form.addEventListener('submit', async event => {
         event.preventDefault();
         showError('');
         const username = document.getElementById('username').value.trim();
-        const password = document.getElementById('password').value;
+        const password = pw.value;
         if (!username || !password) { showError('Enter your username and password.'); return; }
         button.disabled = true; button.textContent = 'Signing in…';
         try {
@@ -107,10 +236,8 @@
             body: JSON.stringify({ username, password }),
           });
           if (r.ok) { location.replace(target); return; }
-          let detail = `Sign-in failed (HTTP ${r.status}).`;
-          try { const body = await r.json(); if (body && body.detail) detail = String(body.detail); } catch {}
-          showError(detail);
-          document.getElementById('password').value = '';
+          showError(await detailOf(r, `Sign-in failed (HTTP ${r.status}).`));
+          pw.value = '';
         } catch {
           showError('Could not reach the server.');
         } finally {

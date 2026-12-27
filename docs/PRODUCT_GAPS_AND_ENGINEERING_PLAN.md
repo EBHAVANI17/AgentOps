@@ -49,10 +49,10 @@ anyone. **P1** = a buyer or reviewer will notice. **P2** = makes the product sta
 
 ## 2. Plan (phases)
 
-**Phase 1: Safe to show (this change).** A1, A2, A3, A4, A5, A6 in the backend; B2 (a real "try it"
+**Phase 1: Safe to show (done).** A1, A2, A3, A4, A5, A6 in the backend; B2 (a real "try it"
 box) and B3 (footer links) on the website.
 
-**Phase 2: Sell to regulated buyers.** C1 policy packs, then C2 evidence pack.
+**Phase 2: Sell to regulated buyers (done).** C1 policy packs, then C2 evidence pack.
 
 **Phase 3: Prove and retain.** C3 audit verifier, C4 report card, C5 what-if report, A7 forgot
 password (with SMTP), A8 retention, A10 email/webhook alerts.

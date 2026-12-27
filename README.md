@@ -118,6 +118,21 @@ DB operators from `create_tenant_user.py` do not need `AGENTOPS_DASHBOARD_USERS`
 Every reply carries `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, a referrer policy
 and a permissions policy.
 
+#### Policy packs and the evidence pack
+
+Settings → Tenant Guard Policy offers ready policies to start from: **Banking & payments**,
+**Healthcare**, **EU AI Act: human oversight** and **Safe defaults**
+(`GET /api/v1/guard/console/policy/packs`, defined in `app/guard/policy_packs.py`). Picking one
+fills the form; nothing changes until an admin presses Save, so the usual checks and audit entry
+apply. Each pack lists the requirements it helps with. That is not a certification.
+
+**Evidence pack** (`/evidence`, admins; data from `GET /api/v1/guard/console/evidence?days=30`) is
+the report an auditor asks for: the policy in force, how many actions were allowed, blocked or
+decided by people, every intervention with who approved or rejected it, and the signed head of the
+tamper-evident audit log with a fresh chain check. Print it to PDF or download it as JSON. It uses
+the 500 most recent decisions and says so when the period had more. Set
+`AGENTOPS_GRANT_SIGNING_KEY` so the checkpoint is signed; the page warns when it isn't.
+
 #### Public "try it" box
 
 `POST /api/v1/public/try` (no sign-in) runs the real checks (policy, prompt injection, data-loss

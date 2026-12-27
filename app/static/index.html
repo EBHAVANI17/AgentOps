@@ -309,6 +309,11 @@
               font-size: 13.5px; color: var(--ink-2); }
   /* Read-only demo: hide buttons that would only answer "not allowed". */
   body.demo [data-sign], body.demo [data-reject], body.demo [data-run-act], body.demo .req-acts .btn { display: none !important; }
+  .packs { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; margin-bottom: 6px; }
+  .pack { text-align: left; display: grid; gap: 3px; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line);
+          background: var(--surface); cursor: pointer; font: inherit; color: var(--ink); }
+  .pack:hover { border-color: var(--blue); background: var(--blue-soft); }
+  .pack b { font-size: 13px; } .pack span { font-size: 11.5px; color: var(--muted); line-height: 1.4; }
 </style>
 </head>
 <body>
@@ -630,8 +635,14 @@
         </div>
 
         <div class="card">
-          <div class="card-h"><div><h2>Tenant Guard Policy</h2><p id="pol-source">Policy rules enforced on every agent action.</p></div></div>
+          <div class="card-h"><div><h2>Tenant Guard Policy</h2><p id="pol-source">Policy rules enforced on every agent action.</p></div>
+            <a class="btn sm" href="/evidence" target="_blank" rel="noopener">Evidence pack</a></div>
           <div class="card-b">
+            <div id="pol-packs-box">
+              <label>Start from a ready policy</label>
+              <div class="packs" id="pol-packs"></div>
+              <div class="banner ok hidden" id="pol-pack-note" style="margin:10px 0 4px"></div>
+            </div>
             <label for="pol-deny">Deny action prefixes (comma-separated)</label>
             <input id="pol-deny" placeholder="shell:, raw_sql:" />
             <label for="pol-appr">Approval-required prefixes</label>
@@ -1245,6 +1256,7 @@
   });
   $('ar-refresh').addEventListener('click', () => loadAgentRuns());
   $('ar-tenant').addEventListener('change', () => { openRunId = null; $('ar-detail-card').classList.add('hidden'); loadAgentRuns(); });
+  $('pol-packs').addEventListener('click', e => { const b = e.target.closest('[data-pack]'); if (b) applyPack(b.dataset.pack); });
   $('ar-detail-close').addEventListener('click', () => { openRunId = null; $('ar-detail-card').classList.add('hidden'); });
 
   /* ---------------- session + boot ---------------- */
@@ -1283,11 +1295,9 @@
   }
 
   /* ---------------- settings & admin ---------------- */
-  async function loadSettings() {
-    $('settings-auth-note').classList.toggle('hidden', !!consoleUser);
-    try {
-      const pol = await fetchJson('/api/v1/guard/console/policy');
-      $('pol-source').textContent = `Source: ${pol.source || 'env'}${pol.tenant_id ? ' · ' + pol.tenant_id : ' (global defaults)'}`;
+  let polKinds = {};
+  let policyPacks = null;
+  function fillPolicyForm(pol) {
       $('pol-deny').value = (pol.deny_prefixes || []).join(', ');
       $('pol-appr').value = (pol.approval_required_prefixes || []).join(', ');
       $('pol-reg').value = (pol.allowed_regions || []).join(', ');
@@ -1298,8 +1308,8 @@
       re.classList.toggle('hidden', !pol.arg_rules_error);
       const p = pol.pii || { mode: 'redact', kinds: [], allow_actions: [] };
       $('pol-pii-mode').value = p.mode;
-      const chosen = new Set(p.kinds && p.kinds.length ? p.kinds : Object.keys(pol.pii_kinds || {}));
-      $('pol-pii-kinds').innerHTML = Object.entries(pol.pii_kinds || {}).map(([k, label]) =>
+      const chosen = new Set(p.kinds && p.kinds.length ? p.kinds : Object.keys(polKinds));
+      $('pol-pii-kinds').innerHTML = Object.entries(polKinds).map(([k, label]) =>
         `<label class="check"><input type="checkbox" data-pii-kind="${esc(k)}" ${chosen.has(k) ? 'checked' : ''} /> ${esc(label.charAt(0).toUpperCase() + label.slice(1))}</label>`).join('');
       $('pol-pii-allow').value = (p.allow_actions || []).join(', ');
       $('pol-pii-shadow').checked = !!p.shadow;
@@ -1318,6 +1328,30 @@
       const de = $('pol-dlp-error');
       de.textContent = pol.dlp_error ? `The data-loss setting could not be read, so actions that send or move data are denied: ${pol.dlp_error}` : '';
       de.classList.toggle('hidden', !pol.dlp_error);
+  }
+  async function showPacks() {
+    try {
+      policyPacks = policyPacks || (await fetchJson('/api/v1/guard/console/policy/packs')).packs;
+      $('pol-packs').innerHTML = policyPacks.map(p => `<button type="button" class="pack" data-pack="${esc(p.id)}"><b>${esc(p.name)}</b><span>${esc(p.summary)}</span></button>`).join('');
+    } catch { $('pol-packs-box').classList.add('hidden'); }
+  }
+  function applyPack(id) {
+    const pack = (policyPacks || []).find(p => p.id === id);
+    if (!pack) return;
+    fillPolicyForm({ ...pack.policy, arg_rules_error: null, pii_error: null, dlp_error: null });
+    rulesLoaded = piiLoaded = dlpLoaded = true;
+    $('pol-pack-note').innerHTML = `<div><b>${esc(pack.name)}</b> is filled in below. Nothing changes until you press Save.
+      ${pack.helps_with.length ? `<br>Helps with: ${pack.helps_with.map(esc).join(' · ')}` : ''}${pack.notes ? `<br>${esc(pack.notes)}` : ''}</div>`;
+    $('pol-pack-note').classList.remove('hidden');
+  }
+  async function loadSettings() {
+    showPacks();
+    $('settings-auth-note').classList.toggle('hidden', !!consoleUser);
+    try {
+      const pol = await fetchJson('/api/v1/guard/console/policy');
+      $('pol-source').textContent = `Source: ${pol.source || 'env'}${pol.tenant_id ? ' · ' + pol.tenant_id : ' (global defaults)'}`;
+      polKinds = pol.pii_kinds || polKinds;
+      fillPolicyForm(pol);
     } catch (err) { showError(err.message); }
 
     try {

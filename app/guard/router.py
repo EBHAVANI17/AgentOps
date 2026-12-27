@@ -1249,6 +1249,69 @@ class ConsoleArgRuleTest(BaseModel):
         return check_args_size(value) or {}
 
 
+@console_router.get("/policy/packs", summary="Ready-made policies (banking, healthcare, EU AI Act)")
+def console_policy_packs(request: Request) -> dict[str, Any]:
+    from app.guard import policy_packs
+
+    return {"packs": policy_packs.list_packs()}
+
+
+@console_router.get("/evidence", summary="Compliance evidence pack for the signed-in tenant (admin)")
+def console_evidence(request: Request, days: int = Query(default=30, ge=1, le=365)) -> dict[str, Any]:
+    """What an auditor asks for, in one place: the policy in force, what was decided, who approved
+    what, and the signed head of the tamper-evident audit log. Payloads are already scrubbed."""
+    from collections import Counter
+    from datetime import datetime, timedelta, timezone
+
+    from app.audit import chain, signing
+    from app.guard.store import _parse_iso
+
+    username, tenant_id = _require_console_admin(request)
+    since = datetime.now(timezone.utc) - timedelta(days=days)
+    decisions = STORE.recent(tenant_id, 500)
+    in_window = [d for d in decisions if (_parse_iso(d.created_at) or since) >= since]
+    capped = len(decisions) >= 500 and len(in_window) == len(decisions)
+    counts = Counter(d.status for d in in_window)
+
+    def row(d: Any) -> dict[str, Any]:
+        p = d.public()
+        return {k: p.get(k) for k in ("decision_id", "created_at", "agent_id", "action", "resource", "status",
+                                      "reason", "blocked_by", "violations", "approvers", "rejected_by",
+                                      "required_quorum", "run_id")}
+
+    # Everything that wasn't a plain allow: blocked, waiting, expired, or decided by people.
+    interventions = [row(d) for d in in_window if d.status != "allow" or d.approvers or d.rejected_by]
+    try:
+        checkpoint = chain.checkpoint(tenant_id)
+        verified = chain.verify(tenant_id)
+        audit = {"checkpoint": checkpoint, "chain_ok": verified.get("ok"), "entries": verified.get("entries"),
+                 "problem": verified.get("problem")}
+    except Exception as exc:  # noqa: BLE001 — the pack still has value without the chain
+        audit = {"checkpoint": None, "chain_ok": None, "error": f"Audit log unavailable: {type(exc).__name__}"}
+    policy = get_tenant_policy(tenant_id)
+    return {
+        "tenant_id": tenant_id,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "generated_by": username,
+        "period_days": days,
+        "period_start": since.isoformat(),
+        "signing_mode": signing.mode(),
+        "policy": _policy_out(tenant_id, policy),
+        "totals": {
+            "decisions": len(in_window),
+            "allowed": counts.get("allow", 0),
+            "blocked": counts.get("deny", 0),
+            "waiting": counts.get("pending", 0),
+            "expired": counts.get("expired", 0),
+            "approved_by_people": sum(1 for d in in_window if d.status == "allow" and d.approvers),
+            "rejected_by_people": sum(1 for d in in_window if d.rejected_by),
+        },
+        "capped_at_500": capped,
+        "interventions": interventions,
+        "audit": audit,
+    }
+
+
 @console_router.put("/policy", summary="Update guard policy for the signed-in tenant")
 def console_put_policy(body: ConsolePolicyUpdate, request: Request) -> dict[str, Any]:
     username, tenant_id = _require_console_admin(request)

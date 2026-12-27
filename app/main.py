@@ -99,7 +99,12 @@ def _dashboard_html() -> str:
     return _static_html("index.html")
 
 
-_CONSOLE_PAGES = {"/": "index.html", "/evals": "evals.html", "/architecture": "architecture.html"}
+_CONSOLE_PAGES = {
+    "/": "index.html",
+    "/evals": "evals.html",
+    "/architecture": "architecture.html",
+    "/evidence": "evidence.html",
+}
 _NO_STORE = {"Cache-Control": "no-store"}
 
 
@@ -139,6 +144,12 @@ def serve_eval_loop(request: Request) -> Response:
 def serve_architecture(request: Request) -> Response:
     """Serve the one-page visual overview of how AgentOps works."""
     return _serve_page("/architecture", request)
+
+
+@app.get("/evidence", response_class=HTMLResponse, include_in_schema=False)
+def serve_evidence(request: Request) -> Response:
+    """Printable compliance evidence pack for the signed-in tenant (admins)."""
+    return _serve_page("/evidence", request)
 
 
 @app.get("/assets/console.css", include_in_schema=False)

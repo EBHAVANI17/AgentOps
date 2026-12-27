@@ -38,8 +38,19 @@ def test_stub_assign_plan_updates_tenant():
     assert again["plan"]["monthly_decision_limit"] == 100_000
 
 
+def test_checkout_refused_without_stripe_or_stub(monkeypatch):
+    from app.billing.service import start_checkout
+
+    monkeypatch.delenv("STRIPE_SECRET_KEY", raising=False)
+    monkeypatch.delenv("AGENTOPS_BILLING_STUB", raising=False)
+    with pytest.raises(RuntimeError, match="Billing is not set up"):
+        start_checkout("tenant-x", "pilot", success_url="https://a/s", cancel_url="https://a/c")
+
+
 def test_checkout_stub_without_stripe(monkeypatch):
     from app.billing.service import start_checkout
+
+    monkeypatch.setenv("AGENTOPS_BILLING_STUB", "on")
     from app.security.tenancy import ensure_tenant
 
     try:

@@ -21,9 +21,17 @@ def client(monkeypatch):
     monkeypatch.setenv("AGENTOPS_DEMO_TENANT", "demo-test")
     monkeypatch.setattr(demo, "seed", lambda force=False: False)  # keep tests fast; seed is tested below
     shared_state.use_backend(None)
+    _clear_counters()
     from app.main import app
 
-    return TestClient(app, base_url="http://testserver")
+    yield TestClient(app, base_url="http://testserver")
+    _clear_counters()
+
+
+def _clear_counters() -> None:
+    # With Postgres configured these counters outlast a test run; start each test clean.
+    for key in ("demo-login:testclient", "demo-run:testclient", "http:ip:testclient"):
+        shared_state.clear(key)
 
 
 def _demo(client):
@@ -130,18 +138,22 @@ def test_seed_creates_sample_activity(monkeypatch):
     from app.guard.router import STORE
 
     monkeypatch.setenv("AGENTOPS_DEMO_LOGIN", "on")
-    monkeypatch.setenv("AGENTOPS_DEMO_TENANT", "demo-seed-test")
+    import uuid
+
+    tenant = f"demo-seed-{uuid.uuid4().hex[:8]}"  # the 15-minute seed claim outlives a test run
+    monkeypatch.setenv("AGENTOPS_DEMO_TENANT", tenant)
     monkeypatch.setenv("AGENTOPS_SLACK_CHANNELS", "")
     shared_state.use_backend(None)
+    _clear_counters()
     assert demo.seed(force=True) is True
-    decisions = STORE.recent("demo-seed-test", 100)
+    decisions = STORE.recent(tenant, 100)
     statuses = {(d.action, d.status) for d in decisions}
     assert ("db:drop_table", "deny") in statuses
     assert ("http:post", "deny") in statuses
     assert ("payments:refund", "pending") in statuses
     assert ("slack:post", "allow") in statuses
     assert ("crm:export", "deny") in statuses  # third export goes over 1,000 records a day
-    recent = runs.recent("demo-seed-test", 10)
+    recent = runs.recent(tenant, 10)
     assert any(r.plan for r in recent)
     # A second seed inside 15 minutes is skipped.
     assert demo.seed() is True and demo.seed() is False

@@ -1082,7 +1082,9 @@ def execute_live_run(req: LiveRunRequest, request: Request) -> LiveRunResponse:
         # Demo visitors may try the playground, but only inside the demo tenant, and not endlessly.
         from app import shared_state
 
-        ip = request.client.host if request.client else "unknown"
+        from app.security.client_ip import client_ip as _client_ip
+
+        ip = _client_ip(request)
         allowed, retry = shared_state.throttle(f"demo-run:{ip}", 60, 3600)
         if not allowed:
             raise HTTPException(

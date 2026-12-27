@@ -33,6 +33,9 @@ from app.observability.telemetry import TELEMETRY
 from app.live_ops import router as live_ops_router
 from app.router.tasks import router as tasks_router
 from app.security import operator_auth
+from app.guard.public_try import TryRequest as PublicTryRequest
+from app.security.client_ip import client_ip as _client_ip
+from app.security.headers import SecurityHeadersMiddleware
 from app.security.rate_limit import RateLimitMiddleware
 
 from app.security.dependencies import (
@@ -72,6 +75,8 @@ app = FastAPI(
     description="Enterprise multi-model agent runtime platform with cryptographic identity & persistent RLS security.",
 )
 app.add_middleware(RateLimitMiddleware)
+# Added last so it wraps everything, including 429 replies from the rate limiter.
+app.add_middleware(SecurityHeadersMiddleware)
 app.include_router(live_ops_router)
 app.include_router(evals_router)
 app.include_router(tasks_router)
@@ -302,7 +307,7 @@ def console_password_reset_request(
         raise StarletteHTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-site request refused.")
     from app.security.password_reset import request_reset
 
-    return request_reset(body.username)
+    return request_reset(body.username, client_ip=_client_ip(request))
 
 
 @app.post(
@@ -341,7 +346,7 @@ def console_login(body: ConsoleLoginRequest, request: Request, response: Respons
                 "or scripts/create_tenant_user.py."
             ),
         )
-    client_ip = request.client.host if request.client else "unknown"
+    client_ip = _client_ip(request)
     result = operator_auth.authenticate(body.username, body.password, client_ip)
     if result.locked:
         raise StarletteHTTPException(
@@ -370,6 +375,21 @@ def console_login(body: ConsoleLoginRequest, request: Request, response: Respons
     }
 
 
+@app.post("/api/v1/public/try", tags=["Public"], summary="Try AgentOps' checks on sample input (nothing stored)")
+def public_try(body: "PublicTryRequest", request: Request) -> dict[str, Any]:
+    from app import shared_state
+    from app.guard import public_try as pt
+
+    allowed, retry = shared_state.throttle(f"public-try:{_client_ip(request)}", pt.PER_MINUTE, 60)
+    if not allowed:
+        raise StarletteHTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many tries. Wait a minute and try again.",
+            headers={"Retry-After": str(retry)},
+        )
+    return pt.evaluate(body)
+
+
 @app.get("/api/v1/console/demo", tags=["Console Auth"], summary="Whether the one-click demo login is on")
 def console_demo_enabled() -> dict[str, Any]:
     _require_console_enabled()
@@ -388,7 +408,7 @@ def console_demo_login(request: Request, response: Response) -> dict[str, Any]:
         raise StarletteHTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="The demo is not available.")
     if not operator_auth._same_origin(request):
         raise StarletteHTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-site request refused.")
-    client_ip = request.client.host if request.client else "unknown"
+    client_ip = _client_ip(request)
     allowed, retry = shared_state.throttle(f"demo-login:{client_ip}", 20, 3600)
     if not allowed:
         raise StarletteHTTPException(

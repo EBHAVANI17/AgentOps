@@ -106,6 +106,25 @@ DB operators from `create_tenant_user.py` do not need `AGENTOPS_DASHBOARD_USERS`
   a random one is used and every restart signs everyone out.
 
 
+#### Production settings that matter
+
+| Setting | Use |
+|---|---|
+| `AGENTOPS_TRUSTED_PROXY_HOPS=1` | Behind one proxy (Render, Fly, a load balancer). Per-IP limits then use the real client IP; a client-sent `X-Forwarded-For` can't fake it. Default 0 ignores the header. |
+| `AGENTOPS_DASHBOARD_COOKIE_SECURE=true` | Over HTTPS. Also turns on HSTS. |
+| `AGENTOPS_PASSWORD_RESET_RETURN_TOKEN` | Leave **off** (the default). On returns reset tokens in the API reply, so anyone who knows a username could reset it. Local development only. |
+| `AGENTOPS_BILLING_STUB` | Leave **off** (the default). On lets tenant admins change plans for free when Stripe isn't connected. |
+
+Every reply carries `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, a referrer policy
+and a permissions policy.
+
+#### Public "try it" box
+
+`POST /api/v1/public/try` (no sign-in) runs the real checks (policy, prompt injection, data-loss
+destination, secrets and personal data) on sample input against a fixed sample policy and says what
+AgentOps would do. It stores nothing, caps input at 2,000 characters and allows 30 tries a minute
+per IP. The landing page's "Try to trick the agent" box uses it.
+
 #### One-click demo login
 
 For pitches and visitors: set `AGENTOPS_DEMO_LOGIN=on` and the login page shows **Try the live

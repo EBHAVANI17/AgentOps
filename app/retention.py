@@ -109,9 +109,19 @@ def run_once() -> Optional[dict[str, Any]]:
         return None
 
 
+def _maintenance() -> None:
+    run_once()
+    try:
+        from app.notify import digest
+
+        digest.run_once()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("weekly digest run failed: %s", type(exc).__name__)
+
+
 async def scheduler() -> None:
-    """Started from the app's lifespan. Cancelled on shutdown."""
+    """Hourly maintenance (retention, weekly digest). Started from the app's lifespan."""
     await asyncio.sleep(60)  # let the server finish starting
     while True:
-        await asyncio.to_thread(run_once)
+        await asyncio.to_thread(_maintenance)
         await asyncio.sleep(INTERVAL_SECONDS)

@@ -328,6 +328,19 @@
   .row-btns { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
   .audit-tools { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; align-items: center; margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); font-size: 13px; }
   #pol-whatif ul { margin: 4px 0 0; padding-left: 1.1em; }
+  .setup { margin-bottom: 18px; }
+  .setup-steps { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+  .setup-steps li { display: flex; gap: 10px; align-items: flex-start; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+  .setup-steps li.done { background: var(--sunken); color: var(--muted); }
+  .setup-steps .tick { flex: none; width: 22px; height: 22px; border-radius: 50%; border: 1.5px solid var(--line); display: grid; place-items: center; font-size: 12px; font-weight: 700; }
+  .setup-steps li.done .tick { background: var(--green-soft); color: var(--green-ink); border-color: #a7f3d0; }
+  .setup-steps b { display: block; font-size: 13.5px; } .setup-steps span { display: block; font-size: 12.5px; color: var(--muted); margin-top: 3px; line-height: 1.45; }
+  .setup-h { font-size: 13px; margin: 16px 0 8px; }
+  .setup-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; }
+  .setup-list li { display: grid; gap: 2px; padding: 8px 12px; border-left: 3px solid var(--line); font-size: 12.5px; }
+  .setup-list li.important { border-left-color: var(--red-ink); } .setup-list li.todo { border-left-color: #f59e0b; }
+  .setup-list span { color: var(--muted); }
+  .digest-pre { margin: 10px 0 0; padding: 12px 14px; background: var(--sunken); border-radius: 12px; font: 12px/1.55 var(--mono, ui-monospace, monospace); white-space: pre-wrap; max-height: 320px; overflow: auto; }
 </style>
 </head>
 <body>
@@ -410,6 +423,15 @@
           <div class="kpi-head"><div class="k">Connected agents</div><div class="kpi-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 8V4M9 14h.01M15 14h.01"/></svg></div></div>
           <div class="v" id="kpi-keys">0</div>
           <div class="s" id="kpi-keys-s">API keys configured</div>
+        </div>
+      </div>
+
+      <div class="card setup hidden" id="setup-card">
+        <div class="card-h"><div><h2>Get set up</h2><p id="setup-sub"></p></div>
+          <button class="btn sm ghost" id="setup-hide" title="Hide until something changes">Hide</button></div>
+        <div class="card-b">
+          <ol class="setup-steps" id="setup-steps"></ol>
+          <div id="setup-server" class="hidden"><h3 class="setup-h">Server settings still missing <span class="muted">(only admins see this)</span></h3><ul class="setup-list" id="setup-server-list"></ul></div>
         </div>
       </div>
 
@@ -713,6 +735,11 @@
               <span class="row-btns"><a class="btn sm" href="/api/v1/guard/console/audit/export">Download audit log</a>
               <a class="btn sm" href="/verify" target="_blank" rel="noopener">Verify a log</a></span>
             </div>
+            <div class="audit-tools">
+              <span><b>Weekly digest.</b> <span class="muted" id="digest-line">A Monday email summarising what your agents did.</span></span>
+              <span class="row-btns"><button class="btn sm" onclick="previewDigest()">Preview</button></span>
+            </div>
+            <pre id="digest-preview" class="digest-pre hidden"></pre>
           </div>
         </div>
 
@@ -1323,6 +1350,26 @@
     } catch { $('health-dot').className = 'dot bad'; $('health-text').textContent = 'API offline'; }
   }
 
+  /* ---------------- setup checklist ---------------- */
+  async function loadSetup() {
+    let r;
+    try { r = await fetchJson('/api/v1/guard/console/setup'); } catch { return; }
+    const missing = r.server || [];
+    const todo = missing.filter(c => !c.done);
+    const sig = JSON.stringify([r.steps.map(x => x.done), todo.map(x => x.key)]);
+    const card = $('setup-card');
+    if ((r.steps_done === r.steps_total && !todo.length) || localStorage.getItem('agentops.setup.hidden') === sig) { card.classList.add('hidden'); return; }
+    card.dataset.sig = sig;
+    $('setup-sub').textContent = `${r.steps_done} of ${r.steps_total} done`;
+    $('setup-steps').innerHTML = r.steps.map(x => `<li class="${x.done ? 'done' : ''}">
+      <span class="tick" aria-hidden="true">${x.done ? '✓' : ''}</span>
+      <div><b>${esc(x.title)}</b>${x.done ? '' : `<span>${esc(x.hint)}${x.link ? ` <a href="${esc(x.link)}">Go</a>` : ''}</span>`}</div></li>`).join('');
+    $('setup-server').classList.toggle('hidden', !todo.length);
+    $('setup-server-list').innerHTML = todo.map(c => `<li class="${c.severity}"><b>${esc(c.title)}</b><span>${esc(c.hint)}</span></li>`).join('');
+    card.classList.remove('hidden');
+  }
+  $('setup-hide').addEventListener('click', () => { localStorage.setItem('agentops.setup.hidden', $('setup-card').dataset.sig || ''); $('setup-card').classList.add('hidden'); });
+
   /* ---------------- agent report card ---------------- */
   let rcDays = 7;
   function spark(trend) {
@@ -1408,6 +1455,17 @@
         ${r.would_release ? `<div style="margin-top:6px">Would no longer block <b>${r.would_release}</b> by prefix (other checks may still stop them):<ul>${list(r.release)}</ul></div>` : ''}
         <div class="muted" style="margin-top:6px;font-size:12px">${esc(r.note)}</div></div>`;
     } catch (err) { box.innerHTML = `<div class="banner err">${esc(err.message)}</div>`; }
+  }
+  async function previewDigest() {
+    const box = $('digest-preview');
+    try {
+      const d = await fetchJson('/api/v1/guard/console/digest/preview');
+      $('digest-line').textContent = d.will_send
+        ? `Goes to ${d.recipients.join(', ')} every Monday.`
+        : 'Not sent yet: list this tenant in AGENTOPS_DIGEST_EMAILS and set up email (SMTP) on the server.';
+      box.textContent = `Subject: ${d.subject}\n\n${d.text}`;
+      box.classList.remove('hidden');
+    } catch (err) { showError(err.message); }
   }
   async function showRetention() {
     try {
@@ -1603,8 +1661,9 @@
     } catch (err) { showError(err.message); }
   }
 
-  Object.assign(window, { runLive, signQuorum, signOut, downloadReport, loadHistory, loadSettings, createInvite, revokeInvite, createApiKey, savePolicy, testArgRules, testPii, loadShadow, previewPolicy });
+  Object.assign(window, { runLive, signQuorum, signOut, downloadReport, loadHistory, loadSettings, createInvite, revokeInvite, createApiKey, savePolicy, testArgRules, testPii, loadShadow, previewPolicy, previewDigest });
   show(location.hash.slice(1) || 'overview');
+  loadSetup();
   loadConsoleUser().then(refreshOps);
   health();
   initScenarios();

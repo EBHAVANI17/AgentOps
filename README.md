@@ -182,6 +182,28 @@ The sign-in page has **Forgot password?**. For database users, AgentOps emails a
 `AGENTOPS_PASSWORD_RESET_NOTIFY_EMAIL`, using the SMTP settings. Set `AGENTOPS_PUBLIC_URL` so the
 link points at your site. Users from `AGENTOPS_DASHBOARD_USERS` are reset by changing that setting.
 
+#### Setup checklist
+
+The console's Overview shows **Get set up** until it's done: create an API key, send a first
+check, save your own policy, decide an approval. Admins also see the **server settings still
+missing** (signing key, trusted proxy hops, secure cookies, public URL, alerts, email,
+retention), read from the running server (`GET /api/v1/guard/console/setup`). It shows whether
+each setting is set, never its value.
+
+#### Weekly digest
+
+`AGENTOPS_DIGEST_EMAILS=tenant-a=cto@a.com;risk@a.com` (tenants must be named; needs SMTP). Every
+Monday from 08:00 UTC, one API server emails each listed tenant a summary: totals, agents worth a
+look and why, and links to the console and evidence pack. Settings → Weekly digest → Preview
+shows this week's text.
+
+#### Contact form
+
+The landing page's **Talk to us** form appears once you say where messages go:
+`AGENTOPS_CONTACT_EMAIL` (comma-separated, needs SMTP) and/or `AGENTOPS_CONTACT_WEBHOOK_URL`
+(JSON, for a CRM or a Slack incoming webhook). Nothing is stored; 5 messages an hour per IP and
+200 a day overall; a hidden field drops simple bots.
+
 #### Public "try it" box
 
 `POST /api/v1/public/try` (no sign-in) runs the real checks (policy, prompt injection, data-loss

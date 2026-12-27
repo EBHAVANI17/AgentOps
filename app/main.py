@@ -34,6 +34,7 @@ from app.live_ops import router as live_ops_router
 from app.router.tasks import router as tasks_router
 from app.security import operator_auth
 from app.guard.public_try import TryRequest as PublicTryRequest
+from app.contact import ContactRequest
 from app.security.client_ip import client_ip as _client_ip
 from app.security.headers import SecurityHeadersMiddleware
 from app.security.rate_limit import RateLimitMiddleware
@@ -415,6 +416,35 @@ def public_try(body: "PublicTryRequest", request: Request) -> dict[str, Any]:
             headers={"Retry-After": str(retry)},
         )
     return pt.evaluate(body)
+
+
+@app.get("/api/v1/public/contact", tags=["Public"], summary="Whether the contact form is on")
+def public_contact_enabled() -> dict[str, Any]:
+    from app import contact
+
+    return {"enabled": contact.enabled()}
+
+
+@app.post("/api/v1/public/contact", tags=["Public"], summary="Send a message to the team running AgentOps")
+def public_contact(body: "ContactRequest", request: Request) -> dict[str, Any]:
+    from app import contact, shared_state
+
+    if not contact.enabled():
+        raise StarletteHTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="The contact form is off.")
+    if not operator_auth._same_origin(request):  # noqa: SLF001
+        raise StarletteHTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-site request refused.")
+    ip_ok, retry = shared_state.throttle(f"contact-ip:{_client_ip(request)}", contact.PER_IP_PER_HOUR, 3600)
+    day_ok, _ = shared_state.throttle("contact-all", contact.PER_DAY, 86400)
+    if not (ip_ok and day_ok):
+        raise StarletteHTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many messages for now. Please try again later.",
+            headers={"Retry-After": str(retry or 3600)},
+        )
+    try:
+        return contact.submit(body)
+    except RuntimeError as exc:
+        raise StarletteHTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
 
 
 @app.get("/api/v1/console/demo", tags=["Console Auth"], summary="Whether the one-click demo login is on")

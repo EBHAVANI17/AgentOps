@@ -1260,6 +1260,27 @@ def console_policy_packs(request: Request) -> dict[str, Any]:
     return {"packs": policy_packs.list_packs()}
 
 
+@console_router.get("/setup", summary="Setup checklist (and, for admins, missing production settings)")
+def console_setup(request: Request) -> dict[str, Any]:
+    from app.guard import setup_check
+
+    tenant_id = _console_tenant(request)
+    session = current_operator_session(request)
+    is_admin = session is not None and session.role in (None, "admin")
+    return setup_check.report(request, tenant_id, is_admin=is_admin)
+
+
+@console_router.get("/digest/preview", summary="This week's digest email for the signed-in tenant (admin)")
+def console_digest_preview(request: Request) -> dict[str, Any]:
+    from app.notify import digest
+    from app.notify.email import email_configured
+
+    _, tenant_id = _require_console_admin(request)
+    out = digest.build(tenant_id)
+    out["will_send"] = bool(out["recipients"]) and email_configured()
+    return out
+
+
 @console_router.get("/retention", summary="How long decision history is kept")
 def console_retention(request: Request) -> dict[str, Any]:
     from app import retention

@@ -32,7 +32,7 @@ anyone. **P1** = a buyer or reviewer will notice. **P2** = makes the product sta
 | B1 | ~~Invented testimonial, made-up numbers, "SOC 2", features that don't exist~~ | P0 | **Fixed in PR #7.** |
 | B2 | **The "Simulate" bar is fake.** The fields do nothing; the button just opens the console. | P1 | Floating bar under the hero. |
 | B3 | No footer links to Terms, Privacy, DPA, Status, GitHub, though those pages exist. | P1 | Buyers and their lawyers look for these. |
-| B4 | No contact / "Book a demo". | P1 | Needs the owner's chosen address or form. **Not done: waiting on the owner.** |
+| B4 | No contact / "Book a demo". | P1 | **Built:** a "Talk to us" form that appears once the owner sets `AGENTOPS_CONTACT_EMAIL` or `AGENTOPS_CONTACT_WEBHOOK_URL`. |
 | B5 | Nothing visitors can try without signing in. | P2 | The one-click demo (PR #7) covers the console; a no-sign-in "try it" box sells faster. |
 
 ### C. Product: what would make it unique
@@ -57,8 +57,8 @@ box) and B3 (footer links) on the website.
 **Phase 3: Prove and retain (done).** C3 audit verifier, C4 report card, C5 what-if report, A7 forgot
 password (with SMTP), A8 retention, A10 email/webhook alerts.
 
-**Needs the owner, not code:** A9 (set Health Check Path `/health` in Render), B4 (contact
-address), `AGENTOPS_GRANT_SIGNING_KEY` and `AGENTOPS_APPROVAL_SECRET` on Render, and
+**Needs the owner, not code:** A9 (set Health Check Path `/health` in Render), B4 (set `AGENTOPS_CONTACT_EMAIL` or the contact
+webhook), `AGENTOPS_GRANT_SIGNING_KEY` and `AGENTOPS_APPROVAL_SECRET` on Render, and
 `AGENTOPS_DEMO_LOGIN=on` once PR #7 is merged.
 
 ---
@@ -136,6 +136,12 @@ key id. `/evidence` renders it as a printable page ("Save as PDF").
 * *Forgot password (A7):* the sign-in page asks for a link; the email carries
   `/login?reset=<token>`; the page drops the token from the address bar before anything else
   loads, then sets the new password.
+
+---
+
+**Phase 4: Activation (done).** A setup checklist on the Overview (tenant steps, plus missing
+server settings for admins), a weekly digest email built from the report card, and the contact
+form (B4), off until the owner says where messages go.
 
 ---
 

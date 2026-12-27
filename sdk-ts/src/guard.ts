@@ -101,6 +101,8 @@ export interface CheckOptions {
   risk?: Risk;
   estimatedTokens?: number;
   targetRegion?: string;
+  /** Records (customers, rows, files) the action reads, exports or sends; counts toward the daily data limit. */
+  records?: number;
 }
 
 export interface AuthorizeOptions extends CheckOptions {
@@ -344,6 +346,7 @@ export class Guard {
       source: this.source,
     };
     if (this.runId) body.run_id = this.runId;
+    if (options.records !== undefined) body.records = options.records;
     const args = structuredArgs(options.payload);
     if (args) body.args = args;
     const region = options.targetRegion ?? this.targetRegion;

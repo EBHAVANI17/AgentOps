@@ -296,6 +296,51 @@ approve"). The payload, the resource and the structured arguments are checked.
 - Start with `flag` or shadow mode, look at what gets flagged, then move to `approval`. The
   LLM router's guardrail (`app/llm/guardrails.py`) uses the same detector.
 
+#### Data-loss protection: where data goes, and how much
+
+Two controls aimed at the way banks and other companies lose customer data through an agent:
+an agent tricked or mistaken into sending data to the wrong place, or moving far more of it
+than its job needs, a little at a time.
+
+| `AGENTOPS_GUARD_DLP_MODE` | What happens when either control fires |
+| --- | --- |
+| `off` (default) | not checked |
+| `approval` | sent to the approval inbox (and Slack) |
+| `block` | denied (`blocked_by: "dlp"`) |
+
+- **Approved destinations** (`AGENTOPS_GUARD_DLP_ALLOWED_DOMAINS=demobank.com,slack.com`):
+  data may only go to these domains and their subdomains. Destinations are read from the
+  resource (`https://...`, `s3://bucket`, `mailto:`, an email address) and from argument fields
+  that say where data goes (`to`, `cc`, `bcc`, `recipients`, `url`, `endpoint`, `webhook`,
+  `host`, `domain`, `destination`, `bucket`, and fields ending in `_url`, `_uri`, `_endpoint`,
+  `_webhook` or `_host`). A customer's email address in the message body is data, not a
+  destination, and is not checked. With the mode on and an empty list, every destination is
+  outside it. Violation: `dlp:destination`, with the hosts in the reason and in
+  `dlp.outside_destinations`.
+- **Daily limits per API key**, over a sliding 24 hours:
+  - `AGENTOPS_GUARD_DLP_MAX_RECORDS_PER_DAY`: records the agent says it reads, exports or
+    sends, from the check's `records` field (`guard.check(..., records=400)` /
+    `{ records: 400 }`). Violation: `dlp:records`.
+  - `AGENTOPS_GUARD_DLP_MAX_PERSONAL_DATA_PER_DAY`: personal-data items AgentOps itself found
+    in the key's actions, so it doesn't depend on the agent's honesty. Counted even when the
+    PII mode is `off`. Violation: `dlp:personal_data`.
+  - Counted per API key, not per agent name, so an agent can't reset its count by renaming
+    itself. A check over the limit is counted too, so retrying doesn't help. The answer
+    includes `dlp.usage` with the counts. Shared by every server on one database (migration
+    `e2e5023`); before that migration each server counts on its own.
+- `AGENTOPS_GUARD_DLP_ALLOW_ACTIONS` exempts actions (a nightly export to a known partner).
+  `AGENTOPS_GUARD_DLP_SHADOW=true` only records what would happen (see "Shadow mode"). An
+  invalid setting denies actions that send or move data. Tenants set their own in the console
+  (Settings, "Data-loss protection").
+- Limits: only actions that go through AgentOps are seen, so pair this with action grants or the
+  credential broker. Record counts are what the agent reports. It doesn't stop viruses,
+  phishing of employees, or attacks on servers that don't involve an agent.
+
+`python scripts/demo_bank_protection.py` plays through eight bank scenarios (a poisoned email,
+an upload to an unknown site, a table drop, card numbers in a chat message, a large refund, a
+slow leak of customer records, a looping agent, and the audit check) against the real guard API,
+with no database or network needed.
+
 Both MCP gateways also defend against malicious MCP servers. They hide tools whose descriptions
 carry hidden instructions (tool poisoning) and quarantine tools whose definition changed after
 approval (rug pulls; review with `agentops-mcp-pins`). They also flag tool results that try to

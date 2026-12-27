@@ -647,6 +647,23 @@
             <input id="pol-pii-allow" placeholder="crm:update_contact, email:send_receipt" />
             <p class="muted" style="font-size:12.5px;margin-top:6px">Checks the payload, resource and arguments for emails, phone numbers, card numbers, Aadhaar, PAN, IBAN, US SSN and UK NI numbers. Allowed actions are never held for it, but the audit log still masks it. Names and addresses are not detected.</p>
             <div id="pol-pii-error" class="banner warn hidden" style="margin-top:8px"></div>
+            <label for="pol-dlp-mode">Data-loss protection (where data goes, and how much)</label>
+            <select id="pol-dlp-mode">
+              <option value="off">Off</option>
+              <option value="approval">Send to approval</option>
+              <option value="block">Block the action</option>
+            </select>
+            <label class="check" style="margin-top:8px"><input type="checkbox" id="pol-dlp-shadow" /> Shadow only: record what approval or block would do, don't enforce it</label>
+            <label for="pol-dlp-domains">Approved destinations (comma-separated domains; subdomains included)</label>
+            <input id="pol-dlp-domains" placeholder="acmebank.com, slack.com, partner-bureau.com" />
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:0 12px">
+              <div><label for="pol-dlp-records">Records per day</label><input id="pol-dlp-records" type="number" min="0" placeholder="no limit" /></div>
+              <div><label for="pol-dlp-pii">Personal-data items per day</label><input id="pol-dlp-pii" type="number" min="0" placeholder="no limit" /></div>
+            </div>
+            <label for="pol-dlp-allow">Exempt actions (comma-separated)</label>
+            <input id="pol-dlp-allow" placeholder="reports:nightly_export" />
+            <p class="muted" style="font-size:12.5px;margin-top:6px">Destinations are read from the resource (an https://, s3:// or email address) and from argument fields such as <span class="mono">to</span>, <span class="mono">cc</span>, <span class="mono">url</span>, <span class="mono">webhook</span>, <span class="mono">host</span> and <span class="mono">bucket</span>. Records are what the agent reports in a check's <span class="mono">records</span> field; personal-data items are what AgentOps finds itself. Both limits are per API key, over a sliding 24 hours.</p>
+            <div id="pol-dlp-error" class="banner warn hidden" style="margin-top:8px"></div>
             <button class="btn primary sm" style="margin-top:14px" onclick="savePolicy()">Save policy</button>
           </div>
         </div>
@@ -1273,6 +1290,17 @@
       const pe = $('pol-pii-error');
       pe.textContent = pol.pii_error ? `The PII setting could not be read, so actions carrying personal data are denied: ${pol.pii_error}` : '';
       pe.classList.toggle('hidden', !pol.pii_error);
+      const d = pol.dlp || { mode: 'off', allowed_domains: [], allow_actions: [] };
+      $('pol-dlp-mode').value = d.mode;
+      $('pol-dlp-shadow').checked = !!d.shadow;
+      $('pol-dlp-domains').value = (d.allowed_domains || []).join(', ');
+      $('pol-dlp-allow').value = (d.allow_actions || []).join(', ');
+      $('pol-dlp-records').value = d.max_records_per_day ?? '';
+      $('pol-dlp-pii').value = d.max_personal_data_per_day ?? '';
+      dlpLoaded = !!pol.dlp;
+      const de = $('pol-dlp-error');
+      de.textContent = pol.dlp_error ? `The data-loss setting could not be read, so actions that send or move data are denied: ${pol.dlp_error}` : '';
+      de.classList.toggle('hidden', !pol.dlp_error);
     } catch (err) { showError(err.message); }
 
     try {
@@ -1332,6 +1360,25 @@
   // Only send arg_rules once they were loaded, so a failed load can't wipe saved rules.
   let rulesLoaded = false;
   let piiLoaded = false;
+  let dlpLoaded = false;
+  function readDlp() {
+    const list = id => $(id).value.split(',').map(s => s.trim()).filter(Boolean);
+    const num = id => {
+      const v = $(id).value.trim();
+      if (!v) return null;
+      const n = Number(v);
+      if (!Number.isInteger(n) || n < 0) throw new Error('Daily limits must be whole numbers, or empty for no limit.');
+      return n;
+    };
+    return {
+      mode: $('pol-dlp-mode').value,
+      allowed_domains: list('pol-dlp-domains'),
+      allow_actions: list('pol-dlp-allow'),
+      max_records_per_day: num('pol-dlp-records'),
+      max_personal_data_per_day: num('pol-dlp-pii'),
+      shadow: $('pol-dlp-shadow').checked,
+    };
+  }
   function readPii() {
     const boxes = [...document.querySelectorAll('[data-pii-kind]')];
     const kinds = boxes.filter(b => b.checked).map(b => b.dataset.piiKind);
@@ -1357,6 +1404,7 @@
       const body = { deny_prefixes: split('pol-deny'), approval_required_prefixes: split('pol-appr'), allowed_regions: split('pol-reg') };
       if (rulesLoaded) body.arg_rules = readJson('pol-rules', [], 'Argument rules');
       if (piiLoaded) body.pii = readPii();
+      if (dlpLoaded) body.dlp = readDlp();
       await fetchJson('/api/v1/guard/console/policy', {
         method: 'PUT', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),

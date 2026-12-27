@@ -1,4 +1,4 @@
-"""Per-tenant guard policy (deny / approval prefixes, regions, argument rules, PII). Env is the global default."""
+"""Per-tenant guard policy (deny / approval prefixes, regions, argument rules, PII, data-loss). Env is the global default."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Any, Optional
 
 from app.guard.arg_rules import ArgRule, ArgRuleError, env_rules, parse_rules
+from app.guard import dlp
 from app.guard.pii import PiiPolicy, db_policy, env_policy, parse_policy
 
 logger = logging.getLogger("agentops.guard.policy_store")
@@ -30,11 +31,15 @@ class TenantGuardPolicy:
     pii: PiiPolicy = PiiPolicy()
     # Set when the PII policy could not be read; actions carrying personal data are denied.
     pii_error: Optional[str] = None
+    dlp: dlp.DlpPolicy = dlp.DlpPolicy()
+    # Set when the data-loss policy could not be read; actions that send or move data are denied.
+    dlp_error: Optional[str] = None
 
 
 def env_defaults() -> TenantGuardPolicy:
     rules, rules_error = env_rules()
     pii_policy, pii_error = env_policy()
+    dlp_policy, dlp_error = dlp.env_policy()
     return TenantGuardPolicy(
         tenant_id="*",
         deny_prefixes=tuple(_prefixes("AGENTOPS_GUARD_DENY")),
@@ -49,6 +54,8 @@ def env_defaults() -> TenantGuardPolicy:
         arg_rules_error=rules_error,
         pii=pii_policy,
         pii_error=pii_error,
+        dlp=dlp_policy,
+        dlp_error=dlp_error,
     )
 
 
@@ -90,6 +97,8 @@ def get_tenant_policy(tenant_id: str) -> TenantGuardPolicy:
             arg_rules_error=defaults.arg_rules_error,
             pii=defaults.pii,
             pii_error=defaults.pii_error,
+            dlp=defaults.dlp,
+            dlp_error=defaults.dlp_error,
         )
     if row is None:
         return TenantGuardPolicy(
@@ -102,6 +111,8 @@ def get_tenant_policy(tenant_id: str) -> TenantGuardPolicy:
             arg_rules_error=defaults.arg_rules_error,
             pii=defaults.pii,
             pii_error=defaults.pii_error,
+            dlp=defaults.dlp,
+            dlp_error=defaults.dlp_error,
         )
     # A tenant row owns its rules, even an empty list. Before migration e2e5017 the
     # column is absent; fall back to the env rules then.
@@ -114,6 +125,11 @@ def get_tenant_policy(tenant_id: str) -> TenantGuardPolicy:
         pii_policy, pii_error = db_policy(row["pii_policy"])
     else:
         pii_policy, pii_error = defaults.pii, defaults.pii_error
+    # NULL (or no column before migration e2e5023) means the env default applies.
+    if row.get("dlp_policy") is not None:
+        dlp_policy, dlp_error = dlp.db_policy(row["dlp_policy"])
+    else:
+        dlp_policy, dlp_error = defaults.dlp, defaults.dlp_error
     return TenantGuardPolicy(
         tenant_id=str(row["tenant_id"]),
         deny_prefixes=tuple(row["deny_prefixes"] or ()),
@@ -126,6 +142,8 @@ def get_tenant_policy(tenant_id: str) -> TenantGuardPolicy:
         arg_rules_error=rules_error,
         pii=pii_policy,
         pii_error=pii_error,
+        dlp=dlp_policy,
+        dlp_error=dlp_error,
     )
 
 
@@ -138,10 +156,11 @@ def upsert_tenant_policy(
     updated_by: Optional[str] = None,
     arg_rules: Optional[list[dict[str, Any]]] = None,
     pii: Optional[dict[str, Any]] = None,
+    dlp_policy: Optional[dict[str, Any]] = None,
 ) -> TenantGuardPolicy:
-    """Save the tenant's policy. `arg_rules=None` / `pii=None` leave the stored values unchanged.
+    """Save the tenant's policy. `arg_rules`, `pii` or `dlp_policy` = None leave the stored value unchanged.
 
-    Raises ArgRuleError or PiiPolicyError (before writing anything) when either is invalid.
+    Raises ArgRuleError, PiiPolicyError or DlpPolicyError (before writing anything) when one is invalid.
     """
     import json
 
@@ -157,6 +176,7 @@ def upsert_tenant_policy(
     ]
     new_rules = parse_rules(arg_rules) if arg_rules is not None else None
     new_pii = parse_policy(pii) if pii is not None else None
+    new_dlp = dlp.parse_policy(dlp_policy) if dlp_policy is not None else None
     with tenant_session(tenant_id) as session:
         session.execute(
             sa.text(
@@ -201,5 +221,16 @@ def upsert_tenant_policy(
                     """
                 ),
                 {"t": tenant_id, "pii": json.dumps(new_pii.to_dict())},
+            )
+        if new_dlp is not None:
+            session.execute(
+                sa.text(
+                    """
+                    UPDATE public.tenant_guard_policies
+                    SET dlp_policy = CAST(:dlp AS jsonb)
+                    WHERE tenant_id = :t
+                    """
+                ),
+                {"t": tenant_id, "dlp": json.dumps(new_dlp.to_dict())},
             )
     return get_tenant_policy(tenant_id)

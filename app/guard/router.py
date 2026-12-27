@@ -28,6 +28,10 @@ Server-side policy (cannot be weakened by the client):
   AGENTOPS_GUARD_INJECTION_MODE    prompt injection found in a check: off, flag (default: record
                                    only), approval or block (app/guard/injection.py); also
                                    _INJECTION_THRESHOLD, _INJECTION_ALLOW_ACTIONS, _INJECTION_SHADOW
+  AGENTOPS_GUARD_DLP_MODE          data-loss protection: off (default), approval or block for
+                                   data sent outside _DLP_ALLOWED_DOMAINS or over the daily
+                                   _DLP_MAX_RECORDS_PER_DAY / _DLP_MAX_PERSONAL_DATA_PER_DAY
+                                   (app/guard/dlp.py); also _DLP_ALLOW_ACTIONS, _DLP_SHADOW
 Tenant and roles come from the API key (see app/guard/api_keys.py).
 """
 
@@ -60,7 +64,7 @@ from app.guard.arg_rules import (
     evaluate,
     normalize_args,
 )
-from app.guard import grants, injection, pii, runs
+from app.guard import dlp, grants, injection, pii, runs
 from app.guard.policy_store import get_tenant_policy, upsert_tenant_policy
 from app.guard.store import ALLOW, DENY, EXPIRED, PENDING, STORE, Decision, age_seconds
 from app.integrations import slack
@@ -161,6 +165,9 @@ class GuardCheckRequest(BaseModel):
     # The agent run this step belongs to (POST /api/v1/guard/runs). Adds run limits, loop
     # detection, scope and plan checks.
     run_id: Optional[str] = Field(default=None, pattern=runs.RUN_ID_RE)
+    # How many records (customers, rows, files) the action reads, exports or sends. Counts
+    # toward the tenant's daily data limit (app/guard/dlp.py).
+    records: Optional[int] = Field(default=None, ge=0, le=10_000_000)
 
     @field_validator("args")
     @classmethod
@@ -410,6 +417,45 @@ def check(body: GuardCheckRequest, request: Request, key: ApiKey = Depends(requi
         _add(decision, body.run_id)
         return decision.public()
 
+    # Data-loss protection: where the data goes, and how much this key has moved today.
+    personal_items = dlp.personal_data_count(pii_outcome.found)
+    if not personal_items and policy.pii.mode == "off" and policy.dlp.max_personal_data_per_day is not None:
+        personal_items = dlp.scan_count([body.payload, body.resource, *pii.flatten(body.args)])
+    dlp_outcome = dlp.check(
+        policy.dlp,
+        tenant_id=key.tenant_id,
+        key_label=key.label,
+        action=body.action,
+        resource=resource,
+        args=checked_args,
+        records=body.records,
+        personal_data=personal_items,
+        config_error=policy.dlp_error,
+    )
+    shadow_tags.extend(dlp_outcome.shadow_violations())
+    if dlp_outcome.deny:
+        decision = Decision(
+            decision_id=f"dlp-{uuid.uuid4().hex}",
+            tenant_id=key.tenant_id,
+            key_label=key.label,
+            agent_id=body.agent_id,
+            source=body.source,
+            action=body.action,
+            resource=scrubbed_resource,
+            payload=payload,
+            redacted=payload != body.payload,
+            status=DENY,
+            reason=dlp_outcome.reason(),
+            trace_id=uuid.uuid4().hex,
+            decided_at=datetime.now(timezone.utc).isoformat(),
+            blocked_by="dlp",
+            violations=[*dlp_outcome.violations(), *pii_outcome.violations(), *shadow_tags],
+        )
+        _add(decision, body.run_id)
+        out = decision.public()
+        out["dlp"] = dlp_outcome.public()
+        return out
+
     dm_advice = None
     try:
         from app.decision_models.guard_hook import advise_guard_check
@@ -465,6 +511,7 @@ def check(body: GuardCheckRequest, request: Request, key: ApiKey = Depends(requi
         or rule_outcome.require_approval
         or pii_outcome.require_approval
         or injection_outcome.require_approval
+        or dlp_outcome.require_approval
         or (dm_advice.force_approval if dm_advice is not None else False),
     )
     resp = live_ops.run_pipeline(req, _runtime(key.tenant_id, plan_covered=plan_covered))
@@ -496,6 +543,9 @@ def check(body: GuardCheckRequest, request: Request, key: ApiKey = Depends(requi
     if injection_outcome.found:
         decision.violations = [*decision.violations, *injection_outcome.violations()]
         decision.reason = f"{decision.reason} {injection_outcome.reason()}".strip()
+    if dlp_outcome.tags:
+        decision.violations = [*decision.violations, *dlp_outcome.violations()]
+        decision.reason = f"{decision.reason} {dlp_outcome.reason()}".strip()
     if shadow_tags:
         decision.violations = [*decision.violations, *shadow_tags]
     if run_outcome is not None:
@@ -514,6 +564,8 @@ def check(body: GuardCheckRequest, request: Request, key: ApiKey = Depends(requi
     if decision.status == PENDING:
         slack.notify_pending(decision)
     out = decision.public()
+    if dlp_outcome.public():
+        out["dlp"] = dlp_outcome.public()
     if run_outcome is not None:
         out["run"] = run_outcome.run
     if dm_advice is not None:
@@ -1137,6 +1189,8 @@ def console_get_policy(request: Request) -> dict[str, Any]:
             "pii": d.pii.to_dict(),
             "pii_error": d.pii_error,
             "pii_kinds": dict(pii.KIND_LABELS),
+            "dlp": d.dlp.to_dict(),
+            "dlp_error": d.dlp_error,
         }
     return _policy_out(tenant_id, get_tenant_policy(tenant_id))
 
@@ -1153,6 +1207,8 @@ def _policy_out(tenant_id: str, policy: Any) -> dict[str, Any]:
         "pii": policy.pii.to_dict(),
         "pii_error": policy.pii_error,
         "pii_kinds": dict(pii.KIND_LABELS),
+        "dlp": policy.dlp.to_dict(),
+        "dlp_error": policy.dlp_error,
     }
 
 
@@ -1164,6 +1220,8 @@ class ConsolePolicyUpdate(BaseModel):
     arg_rules: Optional[list[dict[str, Any]]] = None
     # {"mode", "kinds", "allow_actions"}; omit to keep the stored PII policy.
     pii: Optional[dict[str, Any]] = None
+    # Data-loss policy (app/guard/dlp.py); omit to keep the stored one.
+    dlp: Optional[dict[str, Any]] = None
 
 
 class ConsolePiiTest(BaseModel):
@@ -1203,8 +1261,9 @@ def console_put_policy(body: ConsolePolicyUpdate, request: Request) -> dict[str,
             updated_by=username,
             arg_rules=body.arg_rules,
             pii=body.pii,
+            dlp_policy=body.dlp,
         )
-    except (ArgRuleError, pii.PiiPolicyError) as exc:
+    except (ArgRuleError, pii.PiiPolicyError, dlp.DlpPolicyError) as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     return _policy_out(tenant_id, policy)
 

@@ -36,6 +36,8 @@ logger = logging.getLogger("agentops.shared_state")
 
 MAX_WINDOW_SECONDS = 86_400
 MAX_TTL_SECONDS = 30 * 86_400
+MAX_ADD = 10_000_000  # largest single add (fn_shared_add refuses more)
+MAX_COUNT = 2_000_000_000  # counters saturate here instead of overflowing
 MAX_VALUE_LENGTH = 2048
 _PURGE_EVERY_SECONDS = 300.0
 _WARN_EVERY_SECONDS = 60.0
@@ -79,6 +81,7 @@ class Backend(Protocol):
     name: str
 
     def hit(self, key: str, window: int, record: bool) -> Hit: ...
+    def add(self, key: str, window: int, amount: int) -> Hit: ...
     def clear(self, key: str) -> None: ...
     def claim(self, key: str, seconds: int) -> bool: ...
     def swap(self, key: str, value: Optional[str], seconds: int) -> Optional[str]: ...
@@ -108,13 +111,16 @@ class MemoryBackend:
         self._flags = {k: v for k, v in self._flags.items() if v[1] > now}
 
     def hit(self, key: str, window: int, record: bool) -> Hit:
+        return self.add(key, window, 1 if record else 0)
+
+    def add(self, key: str, window: int, amount: int) -> Hit:
         now = self._clock()
         index = int(now // window)
         with self._lock:
             self._maybe_purge(now)
             current_key = (key, window, index)
-            if record:
-                self._counters[current_key] = self._counters.get(current_key, 0) + 1
+            if amount:
+                self._counters[current_key] = min(self._counters.get(current_key, 0) + amount, MAX_COUNT)
             current = self._counters.get(current_key, 0)
             previous = self._counters.get((key, window, index - 1), 0)
         return Hit(current, previous, now - index * window, float(window))
@@ -177,6 +183,13 @@ class PostgresBackend:
         )
         return Hit(int(row[0]), int(row[1]), float(row[2]), float(window))
 
+    def add(self, key: str, window: int, amount: int) -> Hit:
+        row = self._call(
+            "SELECT * FROM public.fn_shared_add(:k, :w, :a)",
+            {"k": key, "w": window, "a": amount},
+        )
+        return Hit(int(row[0]), int(row[1]), float(row[2]), float(window))
+
     def clear(self, key: str) -> None:
         self._call("SELECT public.fn_shared_clear(:k)", {"k": key})
 
@@ -217,6 +230,7 @@ _last_warning = 0.0
 _last_purge = 0.0
 _down_until = 0.0
 _COOL_OFF_SECONDS = 30.0
+_add_missing = False
 
 
 def _probe() -> Optional[Backend]:
@@ -253,9 +267,10 @@ def is_shared() -> bool:
 
 def use_backend(new: Optional[Backend]) -> None:
     """Tests: force a backend (None = choose again on next use)."""
-    global _BACKEND, _MEMORY, _down_until
+    global _BACKEND, _MEMORY, _down_until, _add_missing
     with _INIT_LOCK:
         _down_until = 0.0
+        _add_missing = False
         _BACKEND = new
         if new is None:
             _MEMORY = MemoryBackend()
@@ -312,6 +327,31 @@ def hit(key: str, window_seconds: float, *, record: bool = True) -> Hit:
     """Count one event for `key` (unless record=False) and return the window counts."""
     k, w = key_hash(key), _window(window_seconds)
     return _run("hit", lambda b: b.hit(k, w, record))
+
+
+def add(key: str, amount: int, window_seconds: float) -> Hit:
+    """Add `amount` (0 just reads) to `key`'s sliding-window counter and return the counts.
+
+    Needs migration e2e5023 on Postgres; until then the call fails over to memory.
+    """
+    k, w = key_hash(key), _window(window_seconds)
+    n = max(0, min(int(amount), MAX_ADD))
+
+    def op(b: Backend) -> Hit:
+        global _add_missing
+        if b is _MEMORY or _add_missing:
+            return _MEMORY.add(k, w, n)
+        try:
+            return b.add(k, w, n)
+        except Exception as exc:  # noqa: BLE001
+            if "fn_shared_add" not in str(exc):
+                raise
+            # Database not migrated yet: keep the other shared state in Postgres.
+            _add_missing = True
+            logger.warning("fn_shared_add is missing (run migration e2e5023); data limits count per server")
+            return _MEMORY.add(k, w, n)
+
+    return _run("add", op)
 
 
 def throttle(key: str, limit: float, window_seconds: float) -> tuple[bool, int]:

@@ -279,8 +279,13 @@ class Guard:
         risk: Risk = "normal",
         estimated_tokens: int = 500,
         target_region: Optional[str] = None,
+        records: Optional[int] = None,
     ) -> GuardDecision:
-        """Ask once. Returns allow, deny or pending; does not wait."""
+        """Ask once. Returns allow, deny or pending; does not wait.
+
+        `records`: how many records (customers, rows, files) the action reads, exports or
+        sends; counts toward the tenant's daily data limit.
+        """
         text = payload if isinstance(payload, str) else _describe(payload)
         body = {
             "agent_id": self.agent_id,
@@ -293,6 +298,8 @@ class Guard:
         }
         if self.run_id:
             body["run_id"] = self.run_id
+        if records is not None:
+            body["records"] = records
         args = _structured_args(payload)
         if args is not None:
             body["args"] = args
@@ -439,9 +446,12 @@ class Guard:
         risk: Risk = "normal",
         estimated_tokens: int = 500,
         approval_timeout: Optional[float] = None,
+        records: Optional[int] = None,
     ) -> GuardDecision:
         """Check, wait for approval if needed, and raise ActionBlocked unless allowed."""
-        decision = self.check(action, resource, payload, risk=risk, estimated_tokens=estimated_tokens)
+        decision = self.check(
+            action, resource, payload, risk=risk, estimated_tokens=estimated_tokens, records=records
+        )
         if decision.pending:
             decision = self.wait_for_approval(decision, approval_timeout)
         if not decision.allowed:
@@ -534,12 +544,15 @@ class Guard:
         risk: Risk = "normal",
         estimated_tokens: int = 500,
         grant_audience: Optional[str] = None,
+        records: Optional[int] = None,
     ) -> Iterator[GuardDecision]:
         """`with guard.action("db:migrate", "postgres://prod"):` runs the block only if allowed.
 
         With `grant_audience`, a grant for that service is fetched first; read it with current_grant().
         """
-        decision = self.authorize(action, resource, payload, risk=risk, estimated_tokens=estimated_tokens)
+        decision = self.authorize(
+            action, resource, payload, risk=risk, estimated_tokens=estimated_tokens, records=records
+        )
         token = _CURRENT_GRANT.set(self.grant(decision, grant_audience)) if grant_audience else None
         started = time.perf_counter()
         try:

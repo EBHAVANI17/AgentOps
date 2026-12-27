@@ -154,17 +154,6 @@ def serve_landing() -> HTMLResponse:
     return HTMLResponse(content=_static_html("landing.html"), headers=_NO_STORE)
 
 
-@app.get("/assets/testimonial-lead.jpg", include_in_schema=False)
-def serve_testimonial_lead() -> Response:
-    """Portrait asset used on the public landing page."""
-    _require_console_enabled()
-    return Response(
-        content=(_STATIC_DIR / "testimonial-lead.jpg").read_bytes(),
-        media_type="image/jpeg",
-        headers={"Cache-Control": "public, max-age=300"},
-    )
-
-
 @app.get("/assets/hero-robot.jpg", include_in_schema=False)
 def serve_hero_robot() -> Response:
     """3D AI governance robot asset used on the public landing page."""

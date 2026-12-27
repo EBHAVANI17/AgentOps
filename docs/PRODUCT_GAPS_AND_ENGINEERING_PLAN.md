@@ -54,7 +54,7 @@ box) and B3 (footer links) on the website.
 
 **Phase 2: Sell to regulated buyers (done).** C1 policy packs, then C2 evidence pack.
 
-**Phase 3: Prove and retain.** C3 audit verifier, C4 report card, C5 what-if report, A7 forgot
+**Phase 3: Prove and retain (done).** C3 audit verifier, C4 report card, C5 what-if report, A7 forgot
 password (with SMTP), A8 retention, A10 email/webhook alerts.
 
 **Needs the owner, not code:** A9 (set Health Check Path `/health` in Render), B4 (contact
@@ -115,6 +115,27 @@ existing `PUT /policy` path, so validation, audit and shadow mode all still appl
 signed-in tenant: the policy in force, decision counts by outcome, every blocked or approval
 decision (scrubbed), who approved what, and the latest signed audit checkpoint with its public
 key id. `/evidence` renders it as a printable page ("Save as PDF").
+
+---
+
+**Phase 3 design.**
+
+* *Audit verifier (C3):* `GET /console/audit/export` returns the full chain and a signed
+  checkpoint. `/verify` is a static page that recomputes every SHA-256 link with WebCrypto and
+  checks the Ed25519 checkpoint signature against `/.well-known/jwks.json` or pasted keys.
+  Nothing leaves the browser.
+* *Report card (C4) and what-if (C5):* `app/guard/insights.py`, pure functions over at most the
+  500 most recent decisions in the period (the response says when it was capped). What-if replays
+  prefix rules only, because arguments are stored as a digest.
+* *Approval alerts (A10):* `app/notify/approvals.py`, called next to the Slack notifier. Email per
+  tenant, plus a webhook with an HMAC signature. Sent in a background thread, never with payloads,
+  never for the demo tenant.
+* *Retention (A8):* migration e2e5024 adds a SECURITY DEFINER purge owned by the database owner
+  and not granted to the runtime role. The app calls it hourly through the migrator connection,
+  under a shared claim so one server does the work. The audit chain is append-only and is kept.
+* *Forgot password (A7):* the sign-in page asks for a link; the email carries
+  `/login?reset=<token>`; the page drops the token from the address bar before anything else
+  loads, then sets the new password.
 
 ---
 

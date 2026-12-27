@@ -66,7 +66,11 @@ def request_reset(
         logger.warning("password reset throttled")
         return generic
 
-    op = lookup_operator(user)
+    try:
+        op = lookup_operator(user)
+    except Exception as exc:  # noqa: BLE001 — no database: same reply, nothing to reset
+        logger.warning("password reset lookup failed: %s", type(exc).__name__)
+        return generic
     if op is None:
         return generic
 
@@ -118,10 +122,10 @@ def request_reset(
             notify_to,
             "AgentOps password reset",
             (
-                f"A password reset was requested for console user '{op.username}'.\n\n"
-                f"Token: {raw}\n"
-                f"Confirm via POST {base}/api/v1/console/password-reset/confirm\n"
-                f"Expires: {expires.isoformat()}\n"
+                f"A password reset was requested for AgentOps console user '{op.username}'.\n\n"
+                f"Set a new password here (the link works once, until {expires.isoformat()}):\n"
+                f"{base}/login?reset={raw}\n\n"
+                f"If you didn't ask for this, ignore this email; the password stays the same.\n"
             ),
         )
 

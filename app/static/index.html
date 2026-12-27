@@ -314,6 +314,20 @@
           background: var(--surface); cursor: pointer; font: inherit; color: var(--ink); }
   .pack:hover { border-color: var(--blue); background: var(--blue-soft); }
   .pack b { font-size: 13px; } .pack span { font-size: 11.5px; color: var(--muted); line-height: 1.4; }
+  .rc { display: grid; gap: 4px; }
+  .rc-row { display: grid; grid-template-columns: minmax(140px, 1.1fr) 70px auto minmax(220px, 2.4fr); gap: 14px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); }
+  .rc-row:last-child { border-bottom: 0; }
+  .rc-name { display: grid; gap: 2px; min-width: 0; } .rc-name b { overflow-wrap: anywhere; } .rc-name span { font-size: 12px; }
+  .rc-rate { display: grid; text-align: center; } .rc-rate b { font-size: 20px; letter-spacing: -.02em; } .rc-rate span { font-size: 11px; color: var(--muted); }
+  .rc-rate.hi b { color: var(--red-ink); }
+  .rc-detail { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 12.5px; align-items: center; }
+  .spark { display: inline-flex; align-items: flex-end; gap: 2px; height: 28px; }
+  .spark i { width: 6px; background: var(--line); border-radius: 2px; display: flex; align-items: flex-end; overflow: hidden; }
+  .spark em { display: block; width: 100%; background: var(--red-ink); opacity: .75; }
+  @media (max-width: 760px) { .rc-row { grid-template-columns: 1fr 60px; } .rc-row > :nth-child(3), .rc-row > :nth-child(4) { grid-column: 1 / -1; } }
+  .row-btns { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .audit-tools { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; align-items: center; margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); font-size: 13px; }
+  #pol-whatif ul { margin: 4px 0 0; padding-left: 1.1em; }
 </style>
 </head>
 <body>
@@ -509,6 +523,11 @@
       <div class="top"><div><h1>Agents &amp; activity</h1><p>Every API key, and every decision made for the agents using them.</p></div></div>
       <div class="stack">
         <div class="card">
+          <div class="card-h"><div><h2>Agent report card</h2><p id="rc-sub">What each agent tried, and how often it was stopped.</p></div>
+            <div class="seg" id="rc-days"><button class="active" data-d="7">7 days</button><button data-d="30">30 days</button></div></div>
+          <div class="card-b" id="rc-list"><p class="muted">Loading…</p></div>
+        </div>
+        <div class="card">
           <div class="card-h"><div><h2>API keys</h2><p>Tenant and roles come from the key, never from the agent's request.</p></div><span class="pill plain" id="keys-count">0 keys</span></div>
           <div class="tbl-wrap" id="keys-list"></div>
         </div>
@@ -641,7 +660,7 @@
             <div id="pol-packs-box">
               <label>Start from a ready policy</label>
               <div class="packs" id="pol-packs"></div>
-              <div class="banner ok hidden" id="pol-pack-note" style="margin:10px 0 4px"></div>
+              <div class="banner ok hidden" id="pol-pack-note" style="margin:10px 0 4px;display:block;white-space:normal"></div>
             </div>
             <label for="pol-deny">Deny action prefixes (comma-separated)</label>
             <input id="pol-deny" placeholder="shell:, raw_sql:" />
@@ -684,7 +703,16 @@
             <input id="pol-dlp-allow" placeholder="reports:nightly_export" />
             <p class="muted" style="font-size:12.5px;margin-top:6px">Destinations are read from the resource (an https://, s3:// or email address) and from argument fields such as <span class="mono">to</span>, <span class="mono">cc</span>, <span class="mono">url</span>, <span class="mono">webhook</span>, <span class="mono">host</span> and <span class="mono">bucket</span>. Records are what the agent reports in a check's <span class="mono">records</span> field; personal-data items are what AgentOps finds itself. Both limits are per API key, over a sliding 24 hours.</p>
             <div id="pol-dlp-error" class="banner warn hidden" style="margin-top:8px"></div>
-            <button class="btn primary sm" style="margin-top:14px" onclick="savePolicy()">Save policy</button>
+            <div class="row-btns" style="margin-top:14px">
+              <button class="btn primary sm" onclick="savePolicy()">Save policy</button>
+              <button class="btn sm" onclick="previewPolicy()" title="Replays the deny and approval prefixes above over the last 7 days. Nothing is saved.">What would this change? (last 7 days)</button>
+            </div>
+            <div id="pol-whatif" class="hidden" style="margin-top:12px"></div>
+            <div class="audit-tools">
+              <span><b>Audit log.</b> <span id="retention-line" class="muted">Decision history is kept until you set a retention period.</span></span>
+              <span class="row-btns"><a class="btn sm" href="/api/v1/guard/console/audit/export">Download audit log</a>
+              <a class="btn sm" href="/verify" target="_blank" rel="noopener">Verify a log</a></span>
+            </div>
           </div>
         </div>
 
@@ -808,6 +836,7 @@
     if (view === 'runs') loadHistory();
     if (view === 'agentruns') loadAgentRuns();
     if (view === 'settings') loadSettings();
+    if (view === 'agents') loadReport();
     // Open the playground on a real run, not an empty panel.
     if (view === 'playground' && !lastRunResult) { const first = document.querySelector('#presets button'); if (first) first.click(); }
     window.scrollTo({ top: 0 });
@@ -1294,6 +1323,38 @@
     } catch { $('health-dot').className = 'dot bad'; $('health-text').textContent = 'API offline'; }
   }
 
+  /* ---------------- agent report card ---------------- */
+  let rcDays = 7;
+  function spark(trend) {
+    const max = Math.max(1, ...trend.map(t => t.checks));
+    return `<span class="spark" aria-hidden="true">${trend.map(t => {
+      const h = Math.max(2, Math.round(t.checks / max * 26)); const b = t.checks ? Math.round(t.blocked / t.checks * h) : 0;
+      return `<i title="${esc(t.day)}: ${t.checks} checks, ${t.blocked} stopped" style="height:${h}px"><em style="height:${b}px"></em></i>`;
+    }).join('')}</span>`;
+  }
+  async function loadReport() {
+    try {
+      const r = await fetchJson(`/api/v1/guard/console/agents/report?days=${rcDays}`);
+      $('rc-sub').textContent = `${r.decisions} checks in the last ${r.days} days${r.capped ? ' (the 500 most recent)' : ''}. Grey bars are checks per day; red is the part that was stopped.`;
+      if (!r.agents.length) { $('rc-list').innerHTML = '<p class="muted">No agent activity in this period yet.</p>'; return; }
+      $('rc-list').innerHTML = `<div class="rc">${r.agents.map(a => `
+        <div class="rc-row">
+          <div class="rc-name"><b>${esc(a.agent_id)}</b><span class="muted">${a.checks} check${a.checks === 1 ? '' : 's'} · last ${esc(ago(a.last_seen))}</span></div>
+          <div class="rc-rate ${a.stopped_rate >= 0.2 ? 'hi' : ''}"><b>${Math.round(a.stopped_rate * 100)}%</b><span>stopped</span></div>
+          <div>${spark(a.trend)}</div>
+          <div class="rc-detail">
+            <span>${a.allowed} allowed · ${a.approved} approved · ${a.blocked} blocked · ${a.rejected} rejected${a.waiting ? ` · ${a.waiting} waiting` : ''}</span>
+            ${a.top_blocked.length ? `<span class="muted">Stopped most: ${a.top_blocked.map(t => `<code>${esc(t.action)}</code> ×${t.count} (${esc(t.by)})`).join(', ')}</span>` : ''}
+            ${a.needs_attention.map(n => `<span class="pill pending">${esc(n)}</span>`).join(' ')}
+          </div>
+        </div>`).join('')}</div>`;
+    } catch (err) { $('rc-list').innerHTML = `<p class="muted">${esc(err.message)}</p>`; }
+  }
+  $('rc-days').addEventListener('click', e => {
+    const b = e.target.closest('[data-d]'); if (!b) return;
+    rcDays = Number(b.dataset.d); $('rc-days').querySelectorAll('button').forEach(x => x.classList.toggle('active', x === b)); loadReport();
+  });
+
   /* ---------------- settings & admin ---------------- */
   let polKinds = {};
   let policyPacks = null;
@@ -1329,6 +1390,31 @@
       de.textContent = pol.dlp_error ? `The data-loss setting could not be read, so actions that send or move data are denied: ${pol.dlp_error}` : '';
       de.classList.toggle('hidden', !pol.dlp_error);
   }
+  const splitField = id => $(id).value.split(',').map(x => x.trim()).filter(Boolean);
+  async function previewPolicy() {
+    const box = $('pol-whatif');
+    box.classList.remove('hidden'); box.innerHTML = '<p class="muted">Replaying the last 7 days…</p>';
+    try {
+      const r = await fetchJson('/api/v1/guard/console/policy/what-if', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deny_prefixes: splitField('pol-deny'), approval_required_prefixes: splitField('pol-appr'), days: 7 }),
+      });
+      const list = (rows, verb) => rows.map(x => `<li><code>${esc(x.action)}</code> ×${x.count} <span class="muted">(rule <code>${esc(x.rule)}</code>; ${x.agents.map(esc).join(', ')})</span></li>`).join('');
+      const none = !r.would_block && !r.would_hold && !r.would_release;
+      box.innerHTML = `<div class="banner ${none ? 'ok' : 'warn'}" style="display:block;white-space:normal">
+        <b>${none ? 'No change' : 'If this had been saved 7 days ago'}</b> · ${r.replayed} past checks replayed${r.capped ? ' (the 500 most recent)' : ''}.
+        ${r.would_block ? `<div style="margin-top:6px">Would have <b>blocked ${r.would_block}</b> more:<ul>${list(r.block)}</ul></div>` : ''}
+        ${r.would_hold ? `<div style="margin-top:6px">Would have <b>held ${r.would_hold}</b> for approval:<ul>${list(r.hold)}</ul></div>` : ''}
+        ${r.would_release ? `<div style="margin-top:6px">Would no longer block <b>${r.would_release}</b> by prefix (other checks may still stop them):<ul>${list(r.release)}</ul></div>` : ''}
+        <div class="muted" style="margin-top:6px;font-size:12px">${esc(r.note)}</div></div>`;
+    } catch (err) { box.innerHTML = `<div class="banner err">${esc(err.message)}</div>`; }
+  }
+  async function showRetention() {
+    try {
+      const r = await fetchJson('/api/v1/guard/console/retention');
+      if (r.days) $('retention-line').textContent = `Decisions, grants and finished runs are removed after ${r.days} days${r.last_run ? ` (last cleanup ${ago(r.last_run.ran_at)})` : ''}. The tamper-evident chain is kept.`;
+    } catch { /* keep the default line */ }
+  }
   async function showPacks() {
     try {
       policyPacks = policyPacks || (await fetchJson('/api/v1/guard/console/policy/packs')).packs;
@@ -1346,6 +1432,7 @@
   }
   async function loadSettings() {
     showPacks();
+    showRetention();
     $('settings-auth-note').classList.toggle('hidden', !!consoleUser);
     try {
       const pol = await fetchJson('/api/v1/guard/console/policy');
@@ -1516,7 +1603,7 @@
     } catch (err) { showError(err.message); }
   }
 
-  Object.assign(window, { runLive, signQuorum, signOut, downloadReport, loadHistory, loadSettings, createInvite, revokeInvite, createApiKey, savePolicy, testArgRules, testPii, loadShadow });
+  Object.assign(window, { runLive, signQuorum, signOut, downloadReport, loadHistory, loadSettings, createInvite, revokeInvite, createApiKey, savePolicy, testArgRules, testPii, loadShadow, previewPolicy });
   show(location.hash.slice(1) || 'overview');
   loadConsoleUser().then(refreshOps);
   health();

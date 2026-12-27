@@ -68,6 +68,7 @@ from app.guard import dlp, grants, injection, pii, runs
 from app.guard.policy_store import get_tenant_policy, upsert_tenant_policy
 from app.guard.store import ALLOW, DENY, EXPIRED, PENDING, STORE, Decision, age_seconds
 from app.integrations import slack
+from app.notify import approvals as approval_notify
 from app.observability.scrubber import SensitiveDataScrubber
 from app.observability.telemetry import TELEMETRY
 from app.security.operator_auth import current_operator_session, current_tenant_id
@@ -239,6 +240,7 @@ def _on_run(resp: live_ops.LiveRunResponse) -> None:
         if decision.status != PENDING:
             TELEMETRY.record_resolution(decision)
             slack.notify_resolved(decision)
+            approval_notify.notify_resolved(decision)
 
 
 live_ops.add_run_listener(_on_run)
@@ -262,6 +264,7 @@ def _refresh(decision: Decision) -> Decision:
         STORE.save(decision)
         TELEMETRY.record_resolution(decision)
         slack.notify_resolved(decision)
+        approval_notify.notify_resolved(decision)
     return decision
 
 
@@ -563,6 +566,7 @@ def check(body: GuardCheckRequest, request: Request, key: ApiKey = Depends(requi
     TELEMETRY.record_check(decision, resp, started_ns=started_ns, headers=request.headers)
     if decision.status == PENDING:
         slack.notify_pending(decision)
+        approval_notify.notify_pending(decision)
     out = decision.public()
     if dlp_outcome.public():
         out["dlp"] = dlp_outcome.public()
@@ -1254,6 +1258,79 @@ def console_policy_packs(request: Request) -> dict[str, Any]:
     from app.guard import policy_packs
 
     return {"packs": policy_packs.list_packs()}
+
+
+@console_router.get("/retention", summary="How long decision history is kept")
+def console_retention(request: Request) -> dict[str, Any]:
+    from app import retention
+
+    _console_tenant(request)
+    return retention.status()
+
+
+@console_router.get("/audit/export", summary="The whole audit chain plus a fresh signed checkpoint, for /verify")
+def console_audit_export(request: Request) -> Any:
+    from fastapi.responses import JSONResponse
+
+    from app.audit import chain
+
+    tenant_id = _console_tenant(request)
+    entries = [e.public() for e in chain.iter_entries(tenant_id)]
+    for e in entries:
+        e.pop("data", None)  # "body" is what the hash covers; "data" is a parsed copy
+    body = {"tenant_id": tenant_id, "entries": entries, "checkpoint": chain.checkpoint(tenant_id)}
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d")
+    return JSONResponse(body, headers={
+        "Content-Disposition": f'attachment; filename="agentops-audit-{tenant_id}-{stamp}.json"',
+        "Cache-Control": "no-store",
+    })
+
+
+@console_router.get("/agents/report", summary="Agent report card: what each agent tried and how often it was stopped")
+def console_agent_report(request: Request, days: int = Query(default=7, ge=1, le=90)) -> dict[str, Any]:
+    from app.guard import insights
+
+    tenant_id = _console_tenant(request)
+    recent = STORE.recent(tenant_id, insights.SCAN_LIMIT)
+    window = insights.in_window(recent, days)
+    return {
+        "tenant_id": tenant_id,
+        "days": days,
+        "decisions": len(window),
+        "capped": len(recent) >= insights.SCAN_LIMIT and len(window) == len(recent),
+        "agents": insights.report_card(window, days),
+    }
+
+
+class ConsoleWhatIf(BaseModel):
+    deny_prefixes: list[str] = Field(default_factory=list, max_length=200)
+    approval_required_prefixes: list[str] = Field(default_factory=list, max_length=200)
+    days: int = Field(default=7, ge=1, le=90)
+
+
+@console_router.post("/policy/what-if", summary="Replay a draft policy's prefix rules over past decisions")
+def console_policy_what_if(body: ConsoleWhatIf, request: Request) -> dict[str, Any]:
+    """Nothing is saved. Shows what the draft would have blocked, held or let through."""
+    from app.guard import insights
+
+    _, tenant_id = _require_console_admin(request)
+    policy = get_tenant_policy(tenant_id)
+    recent = STORE.recent(tenant_id, insights.SCAN_LIMIT)
+    window = insights.in_window(recent, body.days)
+    clean = lambda items: [p.strip() for p in items if p and p.strip()][:200]  # noqa: E731
+    result = insights.what_if(
+        window,
+        current_deny=list(policy.deny_prefixes),
+        current_approval=list(policy.approval_required_prefixes),
+        new_deny=clean(body.deny_prefixes),
+        new_approval=clean(body.approval_required_prefixes),
+    )
+    return {
+        "tenant_id": tenant_id,
+        "days": body.days,
+        "capped": len(recent) >= insights.SCAN_LIMIT and len(window) == len(recent),
+        **result,
+    }
 
 
 @console_router.get("/evidence", summary="Compliance evidence pack for the signed-in tenant (admin)")

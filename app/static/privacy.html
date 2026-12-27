@@ -28,7 +28,7 @@
   <h2>Why</h2>
   <p>To provide authentication, governance, audit, billing, and support for the AgentOps service you operate or subscribe to.</p>
   <h2>Retention &amp; export</h2>
-  <p>Operators can export and wipe tenant data via console APIs. Replace this with your retention schedule before launch.</p>
+  <p>Operators can export and wipe tenant data via console APIs. When the operator sets a retention period (<code>AGENTOPS_RETENTION_DAYS</code>, 30 to 3650 days), decisions, action grants, finished agent runs and run history older than that are deleted automatically every hour. The tamper-evident audit log is kept: its entries can't be deleted by design and hold data with secrets and personal data already removed. Replace this with your own retention schedule before launch.</p>
   <h2>Contact</h2>
   <p>Replace with your privacy contact email. See the <a href="/dpa">Data Processing Agreement</a>.</p>
   <p class="meta"><a href="/terms">Terms</a> · <a href="/dpa">DPA</a> · <a href="/login">Sign in</a></p>

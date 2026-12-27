@@ -58,9 +58,14 @@ async def lifespan(_app: FastAPI):
     await asyncio.to_thread(start_event_relay)
     # OpenTelemetry export (AGENTOPS_OTEL_ENABLED); off unless configured.
     TELEMETRY.setup_from_env(service_version=_app.version)
+    # Data retention (AGENTOPS_RETENTION_DAYS); does nothing unless set.
+    from app import retention
+
+    retention_task = asyncio.create_task(retention.scheduler())
     try:
         yield
     finally:
+        retention_task.cancel()
         await asyncio.to_thread(stop_event_relay)
         await asyncio.to_thread(TELEMETRY.shutdown)
 
@@ -189,6 +194,13 @@ def serve_login(request: Request, next: str = "/") -> Response:
     if not operator_auth.auth_enabled() or operator_auth.current_operator(request):
         return RedirectResponse(url=target, status_code=status.HTTP_303_SEE_OTHER, headers=_NO_STORE)
     return HTMLResponse(content=_static_html("login.html"), headers=_NO_STORE)
+
+
+@app.get("/verify", response_class=HTMLResponse, include_in_schema=False)
+def serve_verify() -> HTMLResponse:
+    """Public: check an exported audit log in the browser. Nothing is uploaded."""
+    _require_console_enabled()
+    return HTMLResponse(content=_static_html("verify.html"), headers=_NO_STORE)
 
 
 @app.get("/terms", response_class=HTMLResponse, include_in_schema=False)
@@ -340,6 +352,10 @@ def console_password_reset_confirm(
         raise StarletteHTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ValueError as exc:
         raise StarletteHTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise StarletteHTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Password reset isn't available on this server."
+        ) from exc
 
 
 @app.post("/api/v1/console/login", tags=["Console Auth"], summary="Operator sign-in (sets a session cookie)")

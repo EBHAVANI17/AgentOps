@@ -113,7 +113,8 @@
       .art { display: none; }
       .form-wrap { padding: 32px 0; }
     }
-  </style>
+      .sub-h { font-size: 22px; letter-spacing: -.02em; margin: 0 0 6px; }
+</style>
 </head>
 <body>
   <div class="split">
@@ -146,6 +147,29 @@
           </div>
           <button type="submit" class="btn primary block" id="submit">Sign in</button>
           <div id="error" class="banner err hidden" role="alert" style="margin:14px 0 0"></div>
+          <p class="alt" style="margin-top:14px"><a href="#" id="forgot-link">Forgot password?</a></p>
+        </form>
+
+        <form id="forgot-form" class="hidden" novalidate>
+          <h2 class="sub-h">Reset your password</h2>
+          <p class="lede" style="margin-bottom:14px">Enter your username. If the account exists, we send a one-time link to the email address your administrator set up for it.</p>
+          <label for="fp-user">Username</label>
+          <input id="fp-user" autocomplete="username" required maxlength="64" />
+          <button type="submit" class="btn primary block" id="fp-submit">Send reset link</button>
+          <div id="fp-msg" class="banner hidden" role="status" style="margin:14px 0 0;white-space:normal"></div>
+          <p class="alt" style="margin-top:14px"><a href="#" class="back-to-login">← Back to sign in</a></p>
+        </form>
+
+        <form id="reset-form" class="hidden" novalidate>
+          <h2 class="sub-h">Choose a new password</h2>
+          <p class="lede" style="margin-bottom:14px">At least 12 characters. The link works once.</p>
+          <label for="np1">New password</label>
+          <input id="np1" type="password" autocomplete="new-password" required minlength="12" maxlength="256" />
+          <label for="np2">Repeat it</label>
+          <input id="np2" type="password" autocomplete="new-password" required minlength="12" maxlength="256" />
+          <button type="submit" class="btn primary block" id="np-submit">Set password</button>
+          <div id="np-msg" class="banner hidden" role="status" style="margin:14px 0 0;white-space:normal"></div>
+          <p class="alt" style="margin-top:14px"><a href="#" class="back-to-login">← Back to sign in</a></p>
         </form>
 
         <p class="alt hidden" id="reg-line">New to AgentOps? <a href="/signup">Create an account</a></p>
@@ -186,7 +210,7 @@
       const button = document.getElementById('submit');
       const demoBtn = document.getElementById('demo-btn');
       const pw = document.getElementById('password');
-      const showError = msg => { errorBox.textContent = msg; errorBox.classList.toggle('hidden', !msg); };
+      const showError = msg => { errorBox.textContent = msg; errorBox.className = msg ? 'banner err' : 'banner err hidden'; };
       const detailOf = async (r, fallback) => {
         try { const body = await r.json(); if (body && body.detail) return String(body.detail); } catch {}
         return fallback;
@@ -222,7 +246,59 @@
         document.getElementById('demo-label').textContent = 'Try the live demo';
       });
 
-      document.getElementById('username').focus();
+      // Forgot password, and the reset link from the email (/login?reset=<token>).
+      const $ = id => document.getElementById(id);
+      const forms = { login: form, forgot: $('forgot-form'), reset: $('reset-form') };
+      const showForm = name => {
+        Object.entries(forms).forEach(([k, f]) => f.classList.toggle('hidden', k !== name));
+        document.querySelector('.form-wrap > h1').style.display = name === 'login' ? '' : 'none';
+        document.querySelector('.form-wrap > .lede').style.display = name === 'login' ? '' : 'none';
+        $('demo-block').style.display = name === 'login' ? '' : 'none';
+        (name === 'login' ? $('username') : name === 'forgot' ? $('fp-user') : $('np1')).focus();
+      };
+      const say = (el, text, kind) => { el.textContent = text; el.className = `banner ${kind}`; };
+      $('forgot-link').addEventListener('click', e => { e.preventDefault(); $('fp-user').value = $('username').value.trim(); showForm('forgot'); });
+      document.querySelectorAll('.back-to-login').forEach(a => a.addEventListener('click', e => {
+        e.preventDefault(); history.replaceState(null, '', '/login'); showForm('login');
+      }));
+      $('forgot-form').addEventListener('submit', async e => {
+        e.preventDefault();
+        const username = $('fp-user').value.trim();
+        if (!username) { say($('fp-msg'), 'Enter your username.', 'err'); return; }
+        $('fp-submit').disabled = true;
+        try {
+          const r = await fetch('/api/v1/console/password-reset/request', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin',
+            body: JSON.stringify({ username }),
+          });
+          if (!r.ok) throw new Error(await detailOf(r, `HTTP ${r.status}`));
+          say($('fp-msg'), 'If that account exists, a reset link is on its way. No email after a few minutes? Ask your AgentOps administrator to reset it for you.', 'ok');
+        } catch (err) { say($('fp-msg'), `Couldn't send the request: ${err.message}`, 'err'); }
+        $('fp-submit').disabled = false;
+      });
+      const resetToken = new URLSearchParams(location.search).get('reset');
+      // Keep the one-time token out of the address bar, history and later referrers.
+      if (resetToken) history.replaceState(null, '', '/login');
+      $('reset-form').addEventListener('submit', async e => {
+        e.preventDefault();
+        const a = $('np1').value, b = $('np2').value;
+        if (a.length < 12) { say($('np-msg'), 'Use at least 12 characters.', 'err'); return; }
+        if (a !== b) { say($('np-msg'), 'The two passwords are different.', 'err'); return; }
+        $('np-submit').disabled = true;
+        try {
+          const r = await fetch('/api/v1/console/password-reset/confirm', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin',
+            body: JSON.stringify({ token: resetToken, password: a }),
+          });
+          if (r.status === 404 || r.status === 422) throw new Error('This reset link is not valid any more (it was used, it expired, or it was copied incompletely). Ask for a new one.');
+          if (!r.ok) throw new Error(await detailOf(r, `HTTP ${r.status}`));
+          history.replaceState(null, '', '/login');
+          showForm('login');
+          say(errorBox, 'Password changed. Sign in with the new one.', 'ok');
+        } catch (err) { say($('np-msg'), err.message, 'err'); $('np-submit').disabled = false; }
+      });
+
+      if (resetToken) showForm('reset'); else document.getElementById('username').focus();
       form.addEventListener('submit', async event => {
         event.preventDefault();
         showError('');

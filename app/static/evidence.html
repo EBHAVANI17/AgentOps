@@ -95,7 +95,8 @@
               <dt>Signature</dt><dd><code>${esc(JSON.stringify(cp.signature || null))}</code></dd>
             </dl>
             ${d.signing_mode === 'none' ? '<p class="bad" style="margin:10px 0 0;font-size:13px">This checkpoint is not signed: no signing key is set on the server. Set AGENTOPS_GRANT_SIGNING_KEY (recommended) or AGENTOPS_APPROVAL_SECRET so auditors can verify it.</p>' : ''}
-            <p class="note">Keep this checkpoint outside AgentOps. Later, anyone can check that no entry up to this point was changed or removed.</p>`}
+            <p class="note">Keep this checkpoint outside AgentOps. Later, anyone can check that no entry up to this point was changed or removed:
+              <a href="/api/v1/guard/console/audit/export">download the full log</a> and open it in the <a href="/verify" target="_blank" rel="noopener">audit verifier</a>.</p>`}
           </section>
           <section><h2>Policy in force</h2><dl>
             <dt>Never allowed</dt><dd>${list(p.deny_prefixes)}</dd>

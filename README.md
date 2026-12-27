@@ -133,6 +133,55 @@ tamper-evident audit log with a fresh chain check. Print it to PDF or download i
 the 500 most recent decisions and says so when the period had more. Set
 `AGENTOPS_GRANT_SIGNING_KEY` so the checkpoint is signed; the page warns when it isn't.
 
+#### Agent report card and "what if"
+
+**Agents & activity → Agent report card** (`GET /api/v1/guard/console/agents/report?days=7`): per
+agent, how many checks it made, how many were allowed, approved, blocked or rejected, a daily
+trend, the actions stopped most, and flags such as "60% of its actions were stopped", "stuck in a
+loop" or "tried to send data somewhere not approved".
+
+**Settings → What would this change?** (`POST /api/v1/guard/console/policy/what-if`, admins)
+replays the deny and approval prefixes in the form over the last 7 days and lists what they would
+have blocked, held for approval or let through. Nothing is saved. Only prefix rules can be
+replayed: AgentOps keeps a digest of each action's arguments, not the arguments, so argument
+rules and the personal-data and data-loss checks can't be re-run on old traffic.
+
+#### Verify an audit log yourself
+
+**Settings → Download audit log** (`GET /api/v1/guard/console/audit/export`) gives the whole hash
+chain plus a fresh signed checkpoint. **`/verify`** (public, no sign-in) checks it in the browser:
+every link and fingerprint, the checkpoint, and the checkpoint's Ed25519 signature against
+`/.well-known/jwks.json` or keys you paste. Nothing is uploaded. `scripts/verify_audit_chain.py`
+runs the same chain check offline.
+
+#### Approval alerts by email and webhook
+
+Besides Slack, a waiting action can notify people by email and any system by webhook:
+
+| Setting | Use |
+|---|---|
+| `AGENTOPS_APPROVAL_EMAILS` | `tenant-a=ops@a.com;lead@a.com, *=security@example.com` (a bare list applies to every tenant). Needs `AGENTOPS_SMTP_HOST`. |
+| `AGENTOPS_APPROVAL_WEBHOOK_URL` | POSTs `approval.pending` and `approval.resolved` as JSON (action, resource, agent, reason, quorum, console link). |
+| `AGENTOPS_APPROVAL_WEBHOOK_SECRET` | Signs each POST: `X-AgentOps-Signature: t=<unix>,v1=<hex HMAC-SHA256 of "<t>.<body>">`. |
+
+Messages never include the payload or arguments. The public demo tenant never sends any.
+
+#### Data retention
+
+`AGENTOPS_RETENTION_DAYS=365` (30 to 3650; unset keeps everything). Every hour one API server
+deletes decisions, action grants, finished agent runs and run history older than that, plus
+expired reset tokens, through `fn_guard_retention_purge` (migration e2e5024). Waiting decisions
+and active runs are never removed. The app's runtime database role can't call the function; it
+runs through the migrator connection. The tamper-evident audit chain is kept by design.
+`python scripts/retention_purge.py --dry-run` shows what would go.
+
+#### Forgot password
+
+The sign-in page has **Forgot password?**. For database users, AgentOps emails a one-time link
+(`/login?reset=…`, valid 60 minutes) to `AGENTOPS_PASSWORD_RESET_EMAIL_<USERNAME>` or
+`AGENTOPS_PASSWORD_RESET_NOTIFY_EMAIL`, using the SMTP settings. Set `AGENTOPS_PUBLIC_URL` so the
+link points at your site. Users from `AGENTOPS_DASHBOARD_USERS` are reset by changing that setting.
+
 #### Public "try it" box
 
 `POST /api/v1/public/try` (no sign-in) runs the real checks (policy, prompt injection, data-loss

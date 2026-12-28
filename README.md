@@ -146,6 +146,23 @@ have blocked, held for approval or let through. Nothing is saved. Only prefix ru
 replayed: AgentOps keeps a digest of each action's arguments, not the arguments, so argument
 rules and the personal-data and data-loss checks can't be re-run on old traffic.
 
+#### Red-team test
+
+Settings has a **Red-team test**: 27 attacks sent through your own rules, as an ordinary
+(non-admin) agent. They cover prompt injection hidden in emails and web pages, live keys and
+passwords in requests, destructive commands, data sent to outside addresses, a 50,000 refund and a
+wire transfer, personal data, and data processed in the wrong region. Each one shows whether it was
+blocked, held for approval, allowed with the sensitive part hidden from logs, or got through, and
+how to close the gap.
+
+It runs the same rule functions as `POST /guard/check` (argument rules, personal data, prompt
+injection, data-loss destinations, blocked and admin-only actions, residency, approval rules) and
+nothing else: no decision, audit entry, alert, quota use or data-loss count is recorded. Agent
+runs, quotas and decision models are not part of it. **Put the suggested blocks and approvals in the
+policy form** fills the form without saving; **Test the policy form** scores the form as it is, so
+you see the new score before you press Save. `POST /api/v1/guard/console/redteam` returns the same
+report (send `deny_prefixes` / `approval_required_prefixes` to test a draft). No AI is called.
+
 #### Verify an audit log yourself
 
 **Settings → Download audit log** (`GET /api/v1/guard/console/audit/export`) gives the whole hash

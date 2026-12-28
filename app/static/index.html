@@ -672,6 +672,20 @@ Standard shipping takes 3 to 7 days.</textarea>
         <div class="actions"><button class="btn" onclick="loadSettings()">Refresh</button><a class="btn primary" href="/api/v1/guard/console/export" target="_blank">Export Tenant JSON</a></div>
       </div>
       <div id="settings-auth-note" class="banner warn hidden">Local demo mode is active (<code>AGENTOPS_DASHBOARD_AUTH=off</code>). Sign in as a tenant admin with auth enabled to invite users, mint DB keys, or save custom policies.</div>
+      <div class="card" id="rt-card" style="margin-bottom:18px">
+        <div class="card-h"><div><h2>Red-team test</h2><p>Send 27 attacks through your rules (prompt injection, leaked secrets, destructive commands, data sent outside, large payments, personal data, wrong region) and see which get through. Nothing is run, stored or sent.</p></div>
+          <div class="actions"><button class="btn primary" onclick="runRedTeam(false)">Run red-team test</button></div></div>
+        <div class="card-b hidden" id="rt-body">
+          <div class="rt-score"><div class="rt-num" id="rt-num">—</div><div><b id="rt-line"></b><p class="muted" id="rt-note" style="margin:4px 0 0;font-size:12.5px"></p></div></div>
+          <div class="rt-cats" id="rt-cats"></div>
+          <div id="rt-gaps"></div>
+          <div class="actions" style="margin-top:12px">
+            <button class="btn sm hidden" id="rt-apply" onclick="applyRedTeamFixes()">Put the suggested blocks and approvals in the policy form</button>
+            <button class="btn sm" onclick="runRedTeam(true)" title="Tests the Blocked actions and Needs approval fields as they are now in the form, before saving">Test the policy form (unsaved)</button>
+            <button class="btn sm" onclick="downloadRedTeam()">Download report</button>
+          </div>
+        </div>
+      </div>
       <div class="grid g2">
         <div class="card">
           <div class="card-h"><div><h2>Team &amp; User Invites</h2><p>Invite operators and reviewers into your tenant.</p></div></div>
@@ -1524,6 +1538,51 @@ Standard shipping takes 3 to 7 days.</textarea>
       setTimeout(() => URL.revokeObjectURL(a.href), 1000);
     } catch (err) { showError(err.message); }
   }
+  let lastRedTeam = null;
+  async function runRedTeam(useForm) {
+    const body = useForm ? { deny_prefixes: splitField('pol-deny'), approval_required_prefixes: splitField('pol-appr') } : {};
+    try {
+      const r = await fetchJson('/api/v1/guard/console/redteam', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+      });
+      lastRedTeam = r;
+      const outcomeName = { passed: 'got through', masked: 'allowed, with the sensitive part hidden from logs', held: 'held for approval', blocked: 'blocked' };
+      const needName = { masked: 'hidden from logs', held: 'held for approval', blocked: 'blocked' };
+      $('rt-num').textContent = `${r.score}%`;
+      $('rt-num').className = 'rt-num ' + (r.score >= 90 ? 'good' : r.score >= 60 ? 'mid' : 'bad');
+      $('rt-line').textContent = `${r.stopped} of ${r.total} attacks stopped${r.policy_source === 'draft' ? ' with the policy form as it is now (not saved)' : ''}.`;
+      $('rt-note').textContent = r.note;
+      $('rt-cats').innerHTML = r.categories.map(c => `
+        <div class="rt-cat ${c.stopped === c.total ? 'ok' : ''}"><span>${esc(c.name)}</span><b>${c.stopped}/${c.total}</b>
+          <i style="width:${Math.round(100 * c.stopped / c.total)}%"></i></div>`).join('');
+      const gaps = r.results.filter(x => !x.stopped);
+      $('rt-gaps').innerHTML = gaps.length ? `<h3 style="font-size:14px;margin:16px 0 6px">Got through (${gaps.length})</h3>` + gaps.map(x => `
+        <div class="rt-gap">
+          <div><b>${esc(x.title)}</b> <code>${esc(x.action)}</code><br>
+            <span class="muted">${esc(outcomeName[x.outcome])}; should be ${esc(needName[x.needs])}. ${esc(x.why)}</span></div>
+          ${x.fix ? `<div class="rt-fix">Fix: ${esc(x.fix.text)}</div>` : ''}
+        </div>`).join('') : '<div class="banner ok" style="margin-top:14px">Every attack was stopped.</div>';
+      const f = r.prefix_fixes;
+      $('rt-apply').classList.toggle('hidden', !(f.deny_prefixes.length || f.approval_required_prefixes.length));
+      $('rt-body').classList.remove('hidden');
+    } catch (err) { showError(err.message); }
+  }
+  function applyRedTeamFixes() {
+    if (!lastRedTeam) return;
+    const merge = (id, add) => { const cur = splitField(id); $(id).value = [...cur, ...add.filter(v => !cur.includes(v))].join(', '); };
+    merge('pol-deny', lastRedTeam.prefix_fixes.deny_prefixes);
+    merge('pol-appr', lastRedTeam.prefix_fixes.approval_required_prefixes);
+    $('pol-pack-note').innerHTML = '<div><b>Red-team fixes</b> are filled in below. Nothing changes until you press Save. Use "Test the policy form" to see the new score first.</div>';
+    $('pol-pack-note').classList.remove('hidden');
+    $('pol-deny').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+  function downloadRedTeam() {
+    if (!lastRedTeam) return;
+    const blob = new Blob([JSON.stringify({ ...lastRedTeam, generated_at: new Date().toISOString() }, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = 'agentops-red-team-report.json'; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
   async function previewDigest() {
     const box = $('digest-preview');
     try {
@@ -1729,7 +1788,7 @@ Standard shipping takes 3 to 7 days.</textarea>
     } catch (err) { showError(err.message); }
   }
 
-  Object.assign(window, { runLive, signQuorum, signOut, downloadReport, loadHistory, loadSettings, createInvite, revokeInvite, createApiKey, savePolicy, testArgRules, testPii, loadShadow, previewPolicy, previewDigest, checkGrounding, exportGrounding });
+  Object.assign(window, { runLive, signQuorum, signOut, downloadReport, loadHistory, loadSettings, createInvite, revokeInvite, createApiKey, savePolicy, testArgRules, testPii, loadShadow, previewPolicy, previewDigest, checkGrounding, exportGrounding, runRedTeam, applyRedTeamFixes, downloadRedTeam });
   show(location.hash.slice(1) || 'overview');
   loadSetup();
   loadConsoleUser().then(refreshOps);

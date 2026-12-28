@@ -65,7 +65,7 @@ from app.guard.arg_rules import (
     normalize_args,
 )
 from app.evals import grounding
-from app.guard import dlp, grants, injection, pii, runs
+from app.guard import dlp, grants, injection, pii, redteam, runs
 from app.guard.policy_store import get_tenant_policy, upsert_tenant_policy
 from app.guard.store import ALLOW, DENY, EXPIRED, PENDING, STORE, Decision, age_seconds
 from app.integrations import slack
@@ -733,6 +733,28 @@ def check_grounding(body: grounding.GroundingRequest, key: ApiKey = Depends(requ
     out = grounding.evaluate(body)
     TELEMETRY.record_grounding(key.tenant_id, out, started_ns=started_ns)
     return out
+
+
+class ConsoleRedTeam(BaseModel):
+    """Optional draft prefixes to test instead of the saved ones. Nothing is saved."""
+
+    deny_prefixes: Optional[list[str]] = Field(default=None, max_length=100)
+    approval_required_prefixes: Optional[list[str]] = Field(default=None, max_length=100)
+
+
+@console_router.post("/redteam", summary="Send a fixed set of attacks through this tenant's rules, without acting")
+def console_redteam(request: Request, body: Optional[ConsoleRedTeam] = None) -> dict[str, Any]:
+    session = current_operator_session(request)
+    tenant_id = session.tenant_id if session else current_tenant_id(request)
+    body = body or ConsoleRedTeam()
+    for values in (body.deny_prefixes or [], body.approval_required_prefixes or []):
+        if any(len(v) > 120 for v in values):
+            raise HTTPException(status_code=422, detail="Each action prefix can be at most 120 characters.")
+    return redteam.run(
+        tenant_id,
+        deny_prefixes=body.deny_prefixes,
+        approval_required_prefixes=body.approval_required_prefixes,
+    )
 
 
 @console_router.post("/grounding/run", summary="Score a golden set of questions, answers and sources")

@@ -378,3 +378,15 @@ details[open] > summary::before { transform: rotate(90deg); }
 .toast { background: var(--ink); color: #fff; padding: 10px 16px; border-radius: 12px; box-shadow: var(--shadow-lg); font-size: 13.5px; max-width: 360px; animation: rise .2s ease-out; }
 @keyframes rise { from { transform: translateY(8px); opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+/* Red-team test */
+.rt-score { display: flex; align-items: center; gap: 16px; }
+.rt-num { font-size: 40px; font-weight: 700; letter-spacing: -.03em; min-width: 96px; font-variant-numeric: tabular-nums; }
+.rt-num.good { color: var(--green-ink); } .rt-num.mid { color: var(--amber-ink); } .rt-num.bad { color: var(--red-ink); }
+.rt-cats { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 8px; margin-top: 14px; }
+.rt-cat { position: relative; overflow: hidden; display: flex; justify-content: space-between; padding: 9px 12px; border: 1px solid var(--line, #e5e7eb); border-radius: 10px; font-size: 13px; }
+.rt-cat i { position: absolute; left: 0; bottom: 0; height: 3px; background: var(--amber-ink); }
+.rt-cat.ok i { background: var(--green-ink); }
+.rt-gap { display: grid; grid-template-columns: 1fr minmax(220px, 38%); gap: 12px; padding: 10px 0; border-top: 1px solid var(--line, #e5e7eb); font-size: 13px; }
+.rt-fix { background: var(--amber-soft); color: var(--amber-ink); border-radius: 8px; padding: 8px 10px; font-size: 12.5px; align-self: start; }
+@media (max-width: 720px) { .rt-gap { grid-template-columns: 1fr; } }

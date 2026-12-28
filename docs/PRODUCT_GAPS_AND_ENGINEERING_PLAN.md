@@ -149,6 +149,8 @@ with a free lexical engine that refuses invented figures and an optional LLM eng
 scored in the console and exported for Ragas, DeepEval and Promptfoo. Traces tagged for Langfuse
 and Arize Phoenix (OpenInference span kinds, session ids, input/output summaries, never payloads),
 and LLM token usage and cost reported with results, shown per agent on the report card and digest.
+An optional Amazon Bedrock judge (off by default). A red-team test in Settings: 27 attacks through
+the tenant's own rules, with no side effects, one-click prefix fixes and a draft re-test.
 
 ---
 

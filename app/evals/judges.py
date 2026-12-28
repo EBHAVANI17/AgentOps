@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel
@@ -82,9 +81,10 @@ class StateJudge:
 
 
 def llm_judge_enabled() -> bool:
-    """Opt-in only, so tests and offline runs stay deterministic and free."""
-    flag = os.getenv("AGENTOPS_EVAL_LLM_JUDGE", "").strip().lower() in {"1", "true", "yes", "on"}
-    return flag and bool(os.getenv("SARVAM_API_KEY", "").strip())
+    """Opt-in only, so tests and offline runs stay deterministic and free. Provider: app/llm/judge.py."""
+    from app.llm import judge
+
+    return judge.enabled()
 
 
 class LLMRubricJudge:
@@ -99,7 +99,7 @@ class LLMRubricJudge:
             return JudgeResult(
                 judge=self.name,
                 verdict="skipped",
-                reason="LLM judge off (set AGENTOPS_EVAL_LLM_JUDGE=true and SARVAM_API_KEY to enable).",
+                reason="LLM judge off (set AGENTOPS_EVAL_LLM_JUDGE=true and a judge provider; see README).",
             )
         summary = {
             "final_state": trace.get("final_state"),
@@ -116,11 +116,11 @@ class LLMRubricJudge:
             'Reply with ONLY a JSON object: {"verdict": "PASS" or "FAIL", "reason": "<one sentence>"}'
         )
         try:
-            from app.llm.client import generate_response  # lazy: the module requires an API key at import
+            from app.llm import judge
 
-            raw = generate_response(prompt, max_tokens=200)["answer"] or ""
-            start, end = raw.find("{"), raw.rfind("}")
-            parsed = json.loads(raw[start : end + 1])
+            parsed = judge.parse_json(judge.complete(prompt, max_tokens=200)["answer"] or "")
+            if parsed is None:
+                raise ValueError("no JSON object in the reply")
             verdict = str(parsed.get("verdict", "")).upper()
             if verdict not in {"PASS", "FAIL"}:
                 raise ValueError(f"unexpected verdict {verdict!r}")

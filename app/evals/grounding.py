@@ -11,8 +11,8 @@ Engines:
   lexical (default)  deterministic and free: word overlap, and every number in a claim (amounts,
                      dates, account numbers) must appear in the sources. Approximate: it catches
                      invented figures and unsupported sentences, not subtle paraphrase errors.
-  llm                faithfulness judged by the configured LLM (AGENTOPS_EVAL_LLM_JUDGE=true and a
-                     provider key, as for the eval loop's rubric judge). The other metrics stay
+  llm                faithfulness judged by the configured LLM judge (app/llm/judge.py: the default
+                     provider or Amazon Bedrock), as for the eval loop's rubric judge. The other metrics stay
                      lexical. Falls back to lexical if the LLM call fails.
 
 Nothing is stored.
@@ -128,10 +128,9 @@ def _faithfulness_llm(answer: str, contexts: Sequence[str]) -> Optional[tuple[fl
         'Reply with ONLY JSON: {"claims": [{"claim": "...", "supported": true|false, "why": "<short>"}]}'
     )
     try:
-        from app.llm.client import generate_response
+        from app.llm import judge
 
-        raw = generate_response(prompt, max_tokens=800)["answer"] or ""
-        parsed = json.loads(raw[raw.find("{") : raw.rfind("}") + 1])
+        parsed = judge.parse_json(judge.complete(prompt, max_tokens=800)["answer"] or "") or {}
         items = [c for c in parsed.get("claims", []) if isinstance(c, dict) and c.get("claim")]
         if not items:
             return None

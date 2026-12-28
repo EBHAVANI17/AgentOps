@@ -254,9 +254,18 @@ illustrated overview of the request route and the eval loop.
 | Variable | Default | Meaning |
 |---|---|---|
 | `AGENTOPS_EVAL_LLM_JUDGE` | off | `true` turns on the LLM rubric judge for examples that have a `rubric`. |
-| `SARVAM_API_KEY` | empty | Also required by the LLM judge. Without both, that judge reports `skipped`. |
+| `AGENTOPS_JUDGE_PROVIDER` | `sarvam` | Which LLM grades: `sarvam` (needs `SARVAM_API_KEY`) or `bedrock` (Amazon Bedrock). |
+| `SARVAM_API_KEY` | empty | The default judge's key. Without a ready provider, that judge reports `skipped`. |
+| `AGENTOPS_JUDGE_MODEL` | empty | Bedrock: the model or inference-profile id, as the Bedrock console shows it. |
+| `AGENTOPS_BEDROCK_REGION` | `AWS_REGION` | Bedrock: the AWS region the model is enabled in. |
+| `AWS_BEARER_TOKEN_BEDROCK` | empty | Bedrock API key, sent over HTTPS with no AWS SDK. Without it, AWS credentials (IAM role, env, profile) are used through `boto3`, if installed. |
 | `AGENTOPS_EVAL_STORE_PATH` | `data/evals/store.json` | Where datasets, configs and experiments are saved (always). |
 | `AGENTOPS_GUARD_DURABLE` | `auto` | Also enables Postgres eval durability when the DB is available. |
+
+The `/evals` page says which judge is on, or which setting it still needs. The judge runs at
+temperature 0 and is sent scrubbed run traces (rubric judge) or the answer and sources you asked it
+to check (grounding); never raw request payloads. AWS recommends short-term Bedrock API keys or IAM
+role credentials for production; long-term keys are meant for trying things out.
 
 ### Connecting agents (SDK, plug-ins, MCP gateway)
 
@@ -570,7 +579,7 @@ These are the metrics Ragas and DeepEval define. The default engine (`lexical`) 
 deterministic: word overlap plus a strict rule that every number in a claim (amounts, dates, days,
 account numbers) appears in the sources. It catches invented figures and sentences the sources
 don't contain, not subtle paraphrase errors. `engine: "llm"` asks the configured LLM to judge
-faithfulness (same switch as the eval loop: `AGENTOPS_EVAL_LLM_JUDGE=true` and a provider key),
+faithfulness (same judge as the eval loop, including Amazon Bedrock: see "Eval loop"),
 and falls back to lexical if that fails. Nothing is stored; with OpenTelemetry on, an
 `agentops.eval.grounding` span records the scores only.
 

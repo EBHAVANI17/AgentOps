@@ -225,9 +225,13 @@
   async function loadExperiments() {
     const data = await fetchJson('/api/v1/evals/experiments');
     experiments = data.experiments;
+    const j = data.llm_judge || {};
+    const who = j.provider === 'bedrock' ? `Amazon Bedrock${j.model ? ` (${j.model})` : ''}` : (j.provider || 'default provider');
     $('llm-note').textContent = data.llm_judge_enabled
-      ? 'LLM rubric judge is on.'
-      : 'LLM rubric judge is off (set AGENTOPS_EVAL_LLM_JUDGE=true and SARVAM_API_KEY to turn it on). Code and state judges always run.';
+      ? `LLM rubric judge is on: ${who}.`
+      : j.switched_on && (j.missing || []).length
+        ? `LLM rubric judge is switched on but not ready (${who}): missing ${j.missing.join(', ')}. Code and state judges always run.`
+        : 'LLM rubric judge is off (set AGENTOPS_EVAL_LLM_JUDGE=true and a judge provider to turn it on). Code and state judges always run.';
     const body = $('exp-body');
     if (!experiments.length) {
       body.innerHTML = '<tr><td colspan="8"><div class="empty"><b>No experiments yet</b>Pick a config and press Run experiment.</div></td></tr>';

@@ -205,7 +205,7 @@ link points at your site. Users from `AGENTOPS_DASHBOARD_USERS` are reset by cha
 
 #### Setup checklist
 
-The console's Overview shows **Get set up** until it's done: create an API key, send a first
+The console's Dashboard shows **Get set up** until it's done: create an API key, send a first
 check, save your own policy, decide an approval. Admins also see the **server settings still
 missing** (signing key, trusted proxy hops, secure cookies, public URL, alerts, email,
 retention), read from the running server (`GET /api/v1/guard/console/setup`). It shows whether

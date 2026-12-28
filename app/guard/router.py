@@ -64,6 +64,7 @@ from app.guard.arg_rules import (
     evaluate,
     normalize_args,
 )
+from app.evals import grounding
 from app.guard import dlp, grants, injection, pii, runs
 from app.guard.policy_store import get_tenant_policy, upsert_tenant_policy
 from app.guard.store import ALLOW, DENY, EXPIRED, PENDING, STORE, Decision, age_seconds
@@ -176,11 +177,21 @@ class GuardCheckRequest(BaseModel):
         return normalize_args(value)
 
 
+class LlmUsage(BaseModel):
+    """What the LLM calls behind this action used. All optional."""
+
+    model: str = Field(default="", max_length=100, pattern=r"^[A-Za-z0-9._:/@\-]*$")
+    input_tokens: Optional[int] = Field(default=None, ge=0, le=1_000_000_000)
+    output_tokens: Optional[int] = Field(default=None, ge=0, le=1_000_000_000)
+    cost_usd: Optional[float] = Field(default=None, ge=0, le=1_000_000)
+
+
 class GuardResultRequest(BaseModel):
     status: Literal["succeeded", "failed"]
     output: str = Field(default="", max_length=20_000)
     error: str = Field(default="", max_length=20_000)
     duration_ms: Optional[float] = Field(default=None, ge=0, le=86_400_000)
+    usage: Optional[LlmUsage] = None
 
 
 class GuardBlockedRequest(BaseModel):
@@ -643,6 +654,8 @@ def report_result(
         "duration_ms": body.duration_ms,
         "reported_at": datetime.now(timezone.utc).isoformat(),
     }
+    if body.usage is not None:
+        result["usage"] = body.usage.model_dump(exclude_none=True)
     decision, stored = STORE.set_result_once(decision_id, result, tenant_id=key.tenant_id)
     if not stored:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="A result was already reported.")
@@ -711,6 +724,30 @@ def issue_grant(decision_id: str, body: GrantRequest, key: ApiKey = Depends(requ
         "args_sha256": claims.get("args"),
         "expires_at": datetime.fromtimestamp(claims["exp"], timezone.utc).isoformat(),
     }
+
+
+@router.post("/grounding", summary="Check that an answer is backed by its sources before it goes out")
+def check_grounding(body: grounding.GroundingRequest, key: ApiKey = Depends(require_api_key)) -> dict[str, Any]:
+    """Faithfulness, answer relevancy and context precision/recall for one answer. Nothing is stored."""
+    started_ns = time.time_ns()
+    out = grounding.evaluate(body)
+    TELEMETRY.record_grounding(key.tenant_id, out, started_ns=started_ns)
+    return out
+
+
+@console_router.post("/grounding/run", summary="Score a golden set of questions, answers and sources")
+def console_grounding_run(body: grounding.GoldenSet) -> dict[str, Any]:
+    """Uses only what is sent; nothing is read from or stored in any tenant's data."""
+    return grounding.run_set(body)
+
+
+@console_router.post("/grounding/export", summary="A golden set as a Ragas, DeepEval or Promptfoo dataset")
+def console_grounding_export(body: grounding.GoldenSet, format: str = "ragas") -> dict[str, Any]:
+    try:
+        data = grounding.export(body, format)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"format": format, "data": data}
 
 
 grants_router = APIRouter(tags=["Grants"])

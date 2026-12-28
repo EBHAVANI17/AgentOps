@@ -501,6 +501,85 @@ never exported.
 To try it locally: `docker compose --profile otel up -d jaeger`, set `OTEL_METRICS_EXPORTER=none`
 (Jaeger stores traces only), restart the server and open http://127.0.0.1:16686.
 
+### LLM observability: Langfuse and Arize Phoenix
+
+The same traces open in LLM observability tools. Every span carries the tags they read:
+
+| Span | Langfuse | Phoenix (OpenInference) |
+|---|---|---|
+| `agentops.guard.check` | observation type `guardrail` | span kind `GUARDRAIL` |
+| `agentops.action.result` | `tool` | `TOOL` |
+| `agentops.eval.grounding` | `evaluator` | `EVALUATOR` |
+
+Each span also has `input.value` (agent, action, resource), `output.value` (decision and reason, or
+the scores) and `session.id` (the agent run, so one run's steps group into one session). Payloads,
+tool outputs, answers and sources are never sent.
+
+Send them with the standard OTLP settings (HTTP; neither tool takes OTLP metrics):
+
+```bash
+AGENTOPS_OTEL_ENABLED=true
+OTEL_METRICS_EXPORTER=none
+# Phoenix running locally (docker run -p 6006:6006 arizephoenix/phoenix)
+OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:6006
+# or Langfuse: its OTLP endpoint, with the auth header from Langfuse's OpenTelemetry docs
+OTEL_EXPORTER_OTLP_ENDPOINT=https://cloud.langfuse.com/api/public/otel
+OTEL_EXPORTER_OTLP_HEADERS=Authorization=...
+```
+
+**Token usage and cost.** When an agent reports how an action went, it can add the LLM usage behind it:
+
+```python
+guard.report(decision, ok=True, output=reply,
+             usage={"model": "claude-sonnet-5-6", "input_tokens": 1200, "output_tokens": 300, "cost_usd": 0.0081})
+```
+
+```ts
+await guard.report(decision, { ok: true, usage: { model: "claude-sonnet-5-6", inputTokens: 1200, outputTokens: 300, costUsd: 0.0081 } });
+```
+
+The result span then carries the OpenTelemetry GenAI attributes (`gen_ai.request.model`,
+`gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`) and the OpenInference ones
+(`llm.token_count.*`), so Langfuse and Phoenix show tokens per step. Two metrics are added:
+`agentops.llm.tokens` (by direction and model) and `agentops.llm.cost` (USD). The agent report
+card and the weekly digest show tokens and cost per agent. AgentOps does not price tokens itself:
+cost is what the agent sends.
+
+### Answer grounding: stop answers the sources don't back
+
+Before an agent replies, it can check that the answer is backed by the documents it retrieved:
+
+```python
+result = guard.check_grounding(question, answer, sources)   # sources: list of text passages
+if result["verdict"] != "grounded":
+    answer = "I couldn't confirm that from our documents. A colleague will follow up."
+```
+
+`POST /api/v1/guard/grounding` (API key) returns:
+
+| Field | Meaning |
+|---|---|
+| `verdict` | `grounded` when faithfulness reaches `threshold` (default 0.8) and no figure is invented |
+| `metrics.faithfulness` | Share of the answer's claims (sentences) found in the sources |
+| `metrics.answer_relevancy` | How much of the question the answer addresses |
+| `metrics.context_precision` | Whether the useful sources were ranked first |
+| `metrics.context_recall` | Share of a `reference` answer the sources contain (only when you send one) |
+| `unsupported` | The claims not backed, and why (for example "60 not in the sources") |
+
+These are the metrics Ragas and DeepEval define. The default engine (`lexical`) is free, fast and
+deterministic: word overlap plus a strict rule that every number in a claim (amounts, dates, days,
+account numbers) appears in the sources. It catches invented figures and sentences the sources
+don't contain, not subtle paraphrase errors. `engine: "llm"` asks the configured LLM to judge
+faithfulness (same switch as the eval loop: `AGENTOPS_EVAL_LLM_JUDGE=true` and a provider key),
+and falls back to lexical if that fails. Nothing is stored; with OpenTelemetry on, an
+`agentops.eval.grounding` span records the scores only.
+
+**Golden sets.** The Playground has a "Check an answer against its sources" box. A set of up to 200
+questions can be scored with `POST /api/v1/guard/console/grounding/run`, and exported with
+`POST /api/v1/guard/console/grounding/export?format=ragas|deepeval|promptfoo` to run the same set in
+those tools (Ragas `EvaluationDataset.from_list`, DeepEval `LLMTestCase` fields, a Promptfoo `tests`
+block with `context-faithfulness`, `answer-relevance` and `context-relevance` assertions).
+
 ### Action grants: make the guard impossible to skip
 
 On its own the guard is cooperative: an agent holding a real API key could call the refund API

@@ -334,3 +334,15 @@ def test_reset_email_contains_one_time_link(monkeypatch):
     assert "token" not in out
     (body,) = mails
     assert "https://agentops.example.com/login?reset=" in body
+
+
+def test_report_card_totals_llm_usage():
+    a = _d(1, "bot", "llm:answer", "allow")
+    a.result = {"status": "succeeded", "usage": {"model": "m1", "input_tokens": 1000, "output_tokens": 200, "cost_usd": 0.01}}
+    b = _d(2, "bot", "llm:answer", "allow")
+    b.result = {"status": "succeeded", "usage": {"model": "m1", "input_tokens": 500, "output_tokens": 100}}
+    c = _d(3, "bot", "crm:lookup", "allow")
+    (row,) = insights.report_card([a, b, c], 7)
+    assert row["llm"] == {"reported": 2, "input_tokens": 1500, "output_tokens": 300, "cost_usd": 0.01, "models": {"m1": 2}}
+    (row2,) = insights.report_card([c], 7)
+    assert row2["llm"]["reported"] == 0 and row2["llm"]["cost_usd"] is None

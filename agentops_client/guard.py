@@ -34,7 +34,7 @@ import logging
 import os
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterator, Literal, Optional, TypeVar, Union
+from typing import Any, Callable, Iterator, Literal, Optional, Sequence, TypeVar, Union
 
 from agentops_client.client import HttpxTransport, Transport
 
@@ -485,8 +485,14 @@ class Guard:
         output: Any = "",
         error: Any = "",
         duration_ms: Optional[float] = None,
+        usage: Optional[dict[str, Any]] = None,
     ) -> None:
-        """Tell AgentOps how an allowed action went. Never raises: the action already ran."""
+        """Tell AgentOps how an allowed action went. Never raises: the action already ran.
+
+        usage: optional LLM usage behind the action, e.g.
+        {"model": "claude-sonnet-5-6", "input_tokens": 1200, "output_tokens": 300, "cost_usd": 0.0081}.
+        It shows on the agent report card and in Langfuse / Phoenix traces.
+        """
         if not decision.decision_id or decision.status != ALLOW:
             return
         body = {
@@ -498,10 +504,33 @@ class Guard:
         body["error"] = body["error"][:20_000]
         if duration_ms is not None:
             body["duration_ms"] = round(max(duration_ms, 0.0), 3)
+        if usage:
+            body["usage"] = {k: usage[k] for k in ("model", "input_tokens", "output_tokens", "cost_usd") if usage.get(k) is not None}
         try:
             self._call("POST", f"/api/v1/guard/decisions/{decision.decision_id}/result", body)
         except GuardUnavailable as exc:
             _log.warning("Could not report result for %s: %s", decision.decision_id, exc)
+
+    def check_grounding(
+        self,
+        question: str,
+        answer: str,
+        contexts: Sequence[str],
+        *,
+        reference: str = "",
+        threshold: float = 0.8,
+        engine: str = "lexical",
+    ) -> dict[str, Any]:
+        """Is `answer` backed by `contexts`? Returns verdict ("grounded" / "ungrounded"), reason,
+        metrics (faithfulness, answer_relevancy, context_precision, context_recall) and the
+        unsupported claims. Raises GuardUnavailable if AgentOps can't be reached.
+        """
+        return self._call(
+            "POST",
+            "/api/v1/guard/grounding",
+            {"question": question, "answer": answer, "contexts": list(contexts), "reference": reference,
+             "threshold": threshold, "engine": engine},
+        )
 
     def record_block(
         self,

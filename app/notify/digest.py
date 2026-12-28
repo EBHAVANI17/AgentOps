@@ -62,7 +62,12 @@ def build(tenant_id: str, *, days: int = 7) -> dict[str, Any]:
         for a in agents[:20]:
             stopped = round(a["stopped_rate"] * 100)
             top = ", ".join(f"{t['action']} x{t['count']}" for t in a["top_blocked"]) or "nothing"
-            lines.append(f"  - {a['agent_id']}: {a['checks']} checks, {stopped}% stopped. Stopped most: {top}")
+            llm = a.get("llm") or {}
+            spend = ""
+            if llm.get("reported"):
+                spend = f" LLM: {llm['input_tokens'] + llm['output_tokens']:,} tokens"
+                spend += f", ${llm['cost_usd']:.2f}." if llm.get("cost_usd") is not None else "."
+            lines.append(f"  - {a['agent_id']}: {a['checks']} checks, {stopped}% stopped. Stopped most: {top}.{spend}")
     else:
         lines.append("No agent activity this week.")
     base = public_base_url()

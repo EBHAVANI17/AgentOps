@@ -75,8 +75,10 @@ def report_card(decisions: Sequence[Any], days: int, now: Optional[datetime] = N
             attention.append("tried to send data somewhere not approved")
         if any(v.startswith("injection") for d in items for v in d.violations):
             attention.append("received a prompt-injection attempt")
+        usage = _usage(items)
         rows.append({
             "agent_id": agent,
+            "llm": usage,
             "checks": total,
             "allowed": outcomes.get("allowed", 0),
             "approved": outcomes.get("approved", 0),
@@ -93,6 +95,33 @@ def report_card(decisions: Sequence[Any], days: int, now: Optional[datetime] = N
         })
     rows.sort(key=lambda r: (-len(r["needs_attention"]), -r["stopped_rate"], -r["checks"], r["agent_id"]))
     return rows
+
+
+def _usage(items: Sequence[Any]) -> dict[str, Any]:
+    """Totals of the LLM usage agents reported with their results (POST .../result "usage")."""
+    tin = tout = 0
+    cost = 0.0
+    priced = reported = 0
+    models: Counter = Counter()
+    for d in items:
+        u = (d.result or {}).get("usage") if isinstance(d.result, dict) else None
+        if not u:
+            continue
+        reported += 1
+        tin += int(u.get("input_tokens") or 0)
+        tout += int(u.get("output_tokens") or 0)
+        if u.get("cost_usd") is not None:
+            cost += float(u["cost_usd"])
+            priced += 1
+        if u.get("model"):
+            models[u["model"]] += 1
+    return {
+        "reported": reported,
+        "input_tokens": tin,
+        "output_tokens": tout,
+        "cost_usd": round(cost, 6) if priced else None,
+        "models": dict(models.most_common(3)),
+    }
 
 
 # ----------------------------------------------------------------------

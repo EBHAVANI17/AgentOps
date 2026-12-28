@@ -143,6 +143,13 @@ key id. `/evidence` renders it as a printable page ("Save as PDF").
 server settings for admins), a weekly digest email built from the report card, and the contact
 form (B4), off until the owner says where messages go.
 
+**Phase 5: LLM evaluation and observability (done).** Answer grounding (`POST /guard/grounding`):
+faithfulness, answer relevancy, context precision and recall, as Ragas and DeepEval define them,
+with a free lexical engine that refuses invented figures and an optional LLM engine; golden sets
+scored in the console and exported for Ragas, DeepEval and Promptfoo. Traces tagged for Langfuse
+and Arize Phoenix (OpenInference span kinds, session ids, input/output summaries, never payloads),
+and LLM token usage and cost reported with results, shown per agent on the report card and digest.
+
 ---
 
 ## 4. Engineering plan

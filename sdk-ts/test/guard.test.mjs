@@ -117,3 +117,19 @@ test("helpers", () => {
   assert.equal(describe(circular), "[object Object]");
   assert.match(blockedMessage(new GuardUnavailable("down")), /unavailable/);
 });
+
+test("report sends LLM usage in the API's field names", async () => {
+  const fake = fakeAgentOps();
+  const g = make(fake);
+  const d = await g.check("crm:lookup");
+  await g.report(d, { ok: true, usage: { model: "claude-sonnet-5-6", inputTokens: 1200, outputTokens: 300, costUsd: 0.0081 } });
+  const sent = fake.calls.find((c) => c.path.endsWith("/result")).body;
+  assert.deepEqual(sent.usage, { model: "claude-sonnet-5-6", input_tokens: 1200, output_tokens: 300, cost_usd: 0.0081 });
+});
+
+test("checkGrounding posts question, answer and sources", async () => {
+  const fake = fakeAgentOps();
+  await make(fake).checkGrounding("Refund window?", "30 days.", ["Refunds within 30 days."], { threshold: 0.9 });
+  const call = fake.calls.find((c) => c.path === "/api/v1/guard/grounding");
+  assert.deepEqual(call.body, { question: "Refund window?", answer: "30 days.", contexts: ["Refunds within 30 days."], reference: "", threshold: 0.9, engine: "lexical" });
+});

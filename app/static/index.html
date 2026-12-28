@@ -632,6 +632,30 @@
           <div id="tab-audit" class="hidden"><div class="card-b"><pre class="json" id="audit-pre">[]</pre></div></div>
         </div>
       </div>
+
+      <div class="card" id="ground-card" style="margin-top:18px">
+        <div class="card-h"><div><h2>Check an answer against its sources</h2><p>Is what the agent is about to say backed by the documents it was given? Agents call this before they reply: <code>guard.check_grounding(question, answer, sources)</code>.</p></div></div>
+        <div class="card-b">
+          <div class="row2">
+            <div><label for="gr-question">Question</label><input id="gr-question" value="What is the refund policy?" /></div>
+            <div><label for="gr-threshold">Pass mark (share of claims backed)</label><input id="gr-threshold" type="number" min="0" max="1" step="0.05" value="0.8" /></div>
+          </div>
+          <label for="gr-sources">Sources (one per paragraph; leave a blank line between them)</label>
+          <textarea id="gr-sources" rows="4">Refunds are accepted within 30 days of delivery. Refunds over 500 USD need a manager's approval.
+
+Standard shipping takes 3 to 7 days.</textarea>
+          <label for="gr-answer">Agent's answer</label>
+          <textarea id="gr-answer" rows="3">You can get a refund within 60 days of delivery. Refunds over 500 USD need a manager's approval.</textarea>
+          <div class="actions" style="margin-top:12px">
+            <button class="btn primary" onclick="checkGrounding()">Check answer</button>
+            <span class="muted" style="font-size:13px">Download as a test set for</span>
+            <button class="btn sm" onclick="exportGrounding('ragas')">Ragas</button>
+            <button class="btn sm" onclick="exportGrounding('deepeval')">DeepEval</button>
+            <button class="btn sm" onclick="exportGrounding('promptfoo')">Promptfoo</button>
+          </div>
+          <div id="gr-result" class="hidden" style="margin-top:14px"></div>
+        </div>
+      </div>
     </section>
 
     <!-- ============ RUNS ============ -->
@@ -1391,6 +1415,7 @@
           <div>${spark(a.trend)}</div>
           <div class="rc-detail">
             <span>${a.allowed} allowed · ${a.approved} approved · ${a.blocked} blocked · ${a.rejected} rejected${a.waiting ? ` · ${a.waiting} waiting` : ''}</span>
+            ${a.llm && a.llm.reported ? `<span class="muted" title="${esc(Object.keys(a.llm.models).join(', '))}">LLM: ${(a.llm.input_tokens + a.llm.output_tokens).toLocaleString()} tokens${a.llm.cost_usd != null ? ` · $${a.llm.cost_usd.toFixed(2)}` : ''}</span>` : ''}
             ${a.top_blocked.length ? `<span class="muted">Stopped most: ${a.top_blocked.map(t => `<code>${esc(t.action)}</code> ×${t.count} (${esc(t.by)})`).join(', ')}</span>` : ''}
             ${a.needs_attention.map(n => `<span class="pill pending">${esc(n)}</span>`).join(' ')}
           </div>
@@ -1455,6 +1480,49 @@
         ${r.would_release ? `<div style="margin-top:6px">Would no longer block <b>${r.would_release}</b> by prefix (other checks may still stop them):<ul>${list(r.release)}</ul></div>` : ''}
         <div class="muted" style="margin-top:6px;font-size:12px">${esc(r.note)}</div></div>`;
     } catch (err) { box.innerHTML = `<div class="banner err">${esc(err.message)}</div>`; }
+  }
+  function groundingSet() {
+    return {
+      threshold: Math.min(1, Math.max(0, Number($('gr-threshold').value) || 0.8)),
+      rows: [{
+        id: 'console-check',
+        question: $('gr-question').value.trim() || 'Question',
+        answer: $('gr-answer').value.trim(),
+        contexts: $('gr-sources').value.split(/\n\s*\n/).map(x => x.trim()).filter(Boolean).slice(0, 20),
+      }],
+    };
+  }
+  async function checkGrounding() {
+    const box = $('gr-result');
+    try {
+      const out = (await fetchJson('/api/v1/guard/console/grounding/run', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(groundingSet()),
+      })).results[0];
+      if (out.verdict === 'skipped') { box.innerHTML = `<div class="banner">${esc(out.reason)}</div>`; box.classList.remove('hidden'); return; }
+      const m = out.metrics, pct = v => v == null ? '—' : `${Math.round(v * 100)}%`;
+      box.innerHTML = `
+        <div class="banner ${out.verdict === 'grounded' ? 'ok' : 'warn'}" style="white-space:normal;display:block"><b>${out.verdict === 'grounded' ? 'Safe to send.' : 'Hold this answer.'}</b> ${esc(out.reason)}</div>
+        <div class="kpis" style="margin:0">
+          <div class="kpi"><div class="k">Faithfulness</div><div class="v">${pct(m.faithfulness)}</div><div class="s">Claims backed by the sources</div></div>
+          <div class="kpi"><div class="k">Answer relevancy</div><div class="v">${pct(m.answer_relevancy)}</div><div class="s">How much of the question it answers</div></div>
+          <div class="kpi"><div class="k">Context precision</div><div class="v">${pct(m.context_precision)}</div><div class="s">Useful sources ranked first</div></div>
+          <div class="kpi"><div class="k">Claims checked</div><div class="v">${out.claims}</div><div class="s">Sentences with facts in them</div></div>
+        </div>
+        ${out.unsupported.length ? `<p style="margin:10px 0 4px"><b>Not backed:</b></p><ul style="margin:0;padding-left:18px">${out.unsupported.map(u => `<li>${esc(u.claim)} <span class="muted">(${esc(u.why)})</span></li>`).join('')}</ul>` : ''}
+        <p class="muted" style="font-size:12px;margin-top:8px">Checked by word and number match (${esc(out.engine)}). It catches invented figures and sentences the sources don't contain, not every paraphrase error. Nothing is stored.</p>`;
+      box.classList.remove('hidden');
+    } catch (err) { showError(err.message); }
+  }
+  async function exportGrounding(format) {
+    try {
+      const out = await fetchJson(`/api/v1/guard/console/grounding/export?format=${encodeURIComponent(format)}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(groundingSet()),
+      });
+      const blob = new Blob([JSON.stringify(out.data, null, 2)], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob); a.download = `agentops-golden-${format}.json`; a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    } catch (err) { showError(err.message); }
   }
   async function previewDigest() {
     const box = $('digest-preview');
@@ -1661,7 +1729,7 @@
     } catch (err) { showError(err.message); }
   }
 
-  Object.assign(window, { runLive, signQuorum, signOut, downloadReport, loadHistory, loadSettings, createInvite, revokeInvite, createApiKey, savePolicy, testArgRules, testPii, loadShadow, previewPolicy, previewDigest });
+  Object.assign(window, { runLive, signQuorum, signOut, downloadReport, loadHistory, loadSettings, createInvite, revokeInvite, createApiKey, savePolicy, testArgRules, testPii, loadShadow, previewPolicy, previewDigest, checkGrounding, exportGrounding });
   show(location.hash.slice(1) || 'overview');
   loadSetup();
   loadConsoleUser().then(refreshOps);

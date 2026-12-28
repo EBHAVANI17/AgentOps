@@ -33,6 +33,7 @@ export function fakeAgentOps({ approveAfterPolls = Infinity, down = false, statu
       d.result = body;
       return json(d);
     }
+    if (path === "/api/v1/guard/grounding") return json({ verdict: "grounded", reason: "ok", engine: "lexical", metrics: {}, claims: 1, unsupported: [], threshold: body.threshold });
     if (path === "/api/v1/guard/blocked") return json({ decision_id: "blk-1", status: "deny", reason: body.reason, action: body.action });
     return json({ detail: "Not found" }, 404);
   }

@@ -33,6 +33,10 @@ from app.observability.telemetry import TELEMETRY
 from app.live_ops import router as live_ops_router
 from app.router.tasks import router as tasks_router
 from app.security import operator_auth
+from app.guard.public_try import TryRequest as PublicTryRequest
+from app.contact import ContactRequest
+from app.security.client_ip import client_ip as _client_ip
+from app.security.headers import SecurityHeadersMiddleware
 from app.security.rate_limit import RateLimitMiddleware
 
 from app.security.dependencies import (
@@ -55,9 +59,14 @@ async def lifespan(_app: FastAPI):
     await asyncio.to_thread(start_event_relay)
     # OpenTelemetry export (AGENTOPS_OTEL_ENABLED); off unless configured.
     TELEMETRY.setup_from_env(service_version=_app.version)
+    # Data retention (AGENTOPS_RETENTION_DAYS); does nothing unless set.
+    from app import retention
+
+    retention_task = asyncio.create_task(retention.scheduler())
     try:
         yield
     finally:
+        retention_task.cancel()
         await asyncio.to_thread(stop_event_relay)
         await asyncio.to_thread(TELEMETRY.shutdown)
 
@@ -72,6 +81,8 @@ app = FastAPI(
     description="Enterprise multi-model agent runtime platform with cryptographic identity & persistent RLS security.",
 )
 app.add_middleware(RateLimitMiddleware)
+# Added last so it wraps everything, including 429 replies from the rate limiter.
+app.add_middleware(SecurityHeadersMiddleware)
 app.include_router(live_ops_router)
 app.include_router(evals_router)
 app.include_router(tasks_router)
@@ -94,7 +105,12 @@ def _dashboard_html() -> str:
     return _static_html("index.html")
 
 
-_CONSOLE_PAGES = {"/": "index.html", "/evals": "evals.html", "/architecture": "architecture.html"}
+_CONSOLE_PAGES = {
+    "/": "index.html",
+    "/evals": "evals.html",
+    "/architecture": "architecture.html",
+    "/evidence": "evidence.html",
+}
 _NO_STORE = {"Cache-Control": "no-store"}
 
 
@@ -136,6 +152,12 @@ def serve_architecture(request: Request) -> Response:
     return _serve_page("/architecture", request)
 
 
+@app.get("/evidence", response_class=HTMLResponse, include_in_schema=False)
+def serve_evidence(request: Request) -> Response:
+    """Printable compliance evidence pack for the signed-in tenant (admins)."""
+    return _serve_page("/evidence", request)
+
+
 @app.get("/assets/console.css", include_in_schema=False)
 def serve_console_css() -> Response:
     """Shared design system for the console pages (public: the sign-in page uses it too)."""
@@ -152,17 +174,6 @@ def serve_landing() -> HTMLResponse:
     """Public product landing page for the AgentOps Platform."""
     _require_console_enabled()
     return HTMLResponse(content=_static_html("landing.html"), headers=_NO_STORE)
-
-
-@app.get("/assets/testimonial-lead.jpg", include_in_schema=False)
-def serve_testimonial_lead() -> Response:
-    """Portrait asset used on the public landing page."""
-    _require_console_enabled()
-    return Response(
-        content=(_STATIC_DIR / "testimonial-lead.jpg").read_bytes(),
-        media_type="image/jpeg",
-        headers={"Cache-Control": "public, max-age=300"},
-    )
 
 
 @app.get("/assets/hero-robot.jpg", include_in_schema=False)
@@ -184,6 +195,13 @@ def serve_login(request: Request, next: str = "/") -> Response:
     if not operator_auth.auth_enabled() or operator_auth.current_operator(request):
         return RedirectResponse(url=target, status_code=status.HTTP_303_SEE_OTHER, headers=_NO_STORE)
     return HTMLResponse(content=_static_html("login.html"), headers=_NO_STORE)
+
+
+@app.get("/verify", response_class=HTMLResponse, include_in_schema=False)
+def serve_verify() -> HTMLResponse:
+    """Public: check an exported audit log in the browser. Nothing is uploaded."""
+    _require_console_enabled()
+    return HTMLResponse(content=_static_html("verify.html"), headers=_NO_STORE)
 
 
 @app.get("/terms", response_class=HTMLResponse, include_in_schema=False)
@@ -313,7 +331,7 @@ def console_password_reset_request(
         raise StarletteHTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-site request refused.")
     from app.security.password_reset import request_reset
 
-    return request_reset(body.username)
+    return request_reset(body.username, client_ip=_client_ip(request))
 
 
 @app.post(
@@ -335,6 +353,10 @@ def console_password_reset_confirm(
         raise StarletteHTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ValueError as exc:
         raise StarletteHTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise StarletteHTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Password reset isn't available on this server."
+        ) from exc
 
 
 @app.post("/api/v1/console/login", tags=["Console Auth"], summary="Operator sign-in (sets a session cookie)")
@@ -352,7 +374,7 @@ def console_login(body: ConsoleLoginRequest, request: Request, response: Respons
                 "or scripts/create_tenant_user.py."
             ),
         )
-    client_ip = request.client.host if request.client else "unknown"
+    client_ip = _client_ip(request)
     result = operator_auth.authenticate(body.username, body.password, client_ip)
     if result.locked:
         raise StarletteHTTPException(
@@ -381,6 +403,97 @@ def console_login(body: ConsoleLoginRequest, request: Request, response: Respons
     }
 
 
+@app.post("/api/v1/public/try", tags=["Public"], summary="Try AgentOps' checks on sample input (nothing stored)")
+def public_try(body: "PublicTryRequest", request: Request) -> dict[str, Any]:
+    from app import shared_state
+    from app.guard import public_try as pt
+
+    allowed, retry = shared_state.throttle(f"public-try:{_client_ip(request)}", pt.PER_MINUTE, 60)
+    if not allowed:
+        raise StarletteHTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many tries. Wait a minute and try again.",
+            headers={"Retry-After": str(retry)},
+        )
+    return pt.evaluate(body)
+
+
+@app.get("/api/v1/public/contact", tags=["Public"], summary="Whether the contact form is on")
+def public_contact_enabled() -> dict[str, Any]:
+    from app import contact
+
+    return {"enabled": contact.enabled()}
+
+
+@app.post("/api/v1/public/contact", tags=["Public"], summary="Send a message to the team running AgentOps")
+def public_contact(body: "ContactRequest", request: Request) -> dict[str, Any]:
+    from app import contact, shared_state
+
+    if not contact.enabled():
+        raise StarletteHTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="The contact form is off.")
+    if not operator_auth._same_origin(request):  # noqa: SLF001
+        raise StarletteHTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-site request refused.")
+    ip_ok, retry = shared_state.throttle(f"contact-ip:{_client_ip(request)}", contact.PER_IP_PER_HOUR, 3600)
+    day_ok, _ = shared_state.throttle("contact-all", contact.PER_DAY, 86400)
+    if not (ip_ok and day_ok):
+        raise StarletteHTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many messages for now. Please try again later.",
+            headers={"Retry-After": str(retry or 3600)},
+        )
+    try:
+        return contact.submit(body)
+    except RuntimeError as exc:
+        raise StarletteHTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+
+
+@app.get("/api/v1/console/demo", tags=["Console Auth"], summary="Whether the one-click demo login is on")
+def console_demo_enabled() -> dict[str, Any]:
+    _require_console_enabled()
+    from app.security import demo
+
+    return {"enabled": demo.enabled() and operator_auth.auth_enabled()}
+
+
+@app.post("/api/v1/console/demo-login", tags=["Console Auth"], summary="One-click, read-only demo sign-in")
+def console_demo_login(request: Request, response: Response) -> dict[str, Any]:
+    _require_console_enabled()
+    from app import shared_state
+    from app.security import demo
+
+    if not demo.enabled() or not operator_auth.auth_enabled():
+        raise StarletteHTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="The demo is not available.")
+    if not operator_auth._same_origin(request):
+        raise StarletteHTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-site request refused.")
+    client_ip = _client_ip(request)
+    allowed, retry = shared_state.throttle(f"demo-login:{client_ip}", 20, 3600)
+    if not allowed:
+        raise StarletteHTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many demo sign-ins from here. Try again later.",
+            headers={"Retry-After": str(retry)},
+        )
+    marker = demo.session_marker()
+    token, max_age = operator_auth.issue_session(
+        demo.DEMO_USER,
+        password_hash=marker or "",
+        tenant_id=demo.tenant(),
+        role=demo.ROLE,
+        source=demo.SOURCE,
+        max_age=demo.session_minutes() * 60,
+    )
+    response.set_cookie(
+        operator_auth.SESSION_COOKIE, token, max_age=max_age, httponly=True,
+        samesite="strict", secure=operator_auth.cookie_secure(), path="/",
+    )
+    import threading
+
+    # Fresh sample activity (at most every 15 minutes); the dashboard picks it up as it refreshes.
+    threading.Thread(target=demo.seed, name="demo-seed", daemon=True).start()
+    return {"username": demo.DEMO_USER, "tenant_id": demo.tenant(), "role": demo.ROLE, "demo": True,
+            "expires_in": max_age}
+
+
 @app.post("/api/v1/console/logout", status_code=status.HTTP_204_NO_CONTENT, tags=["Console Auth"], summary="Operator sign-out")
 def console_logout(response: Response) -> None:
     response.delete_cookie(operator_auth.SESSION_COOKIE, path="/", samesite="strict")
@@ -395,6 +508,7 @@ def console_me(request: Request) -> dict[str, Any]:
         "username": session.username if session else None,
         "tenant_id": session.tenant_id if session else None,
         "role": session.role if session else None,
+        "demo": bool(session and session.source == "demo"),
         "accounts_configured": operator_auth.accounts_configured(),
     }
 

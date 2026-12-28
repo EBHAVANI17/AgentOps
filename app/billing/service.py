@@ -12,6 +12,11 @@ from app.billing.plans import get_plan, list_plans
 logger = logging.getLogger("agentops.billing")
 
 
+def stub_enabled() -> bool:
+    """Free, immediate plan changes without Stripe: local development and pilots only."""
+    return os.getenv("AGENTOPS_BILLING_STUB", "off").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def stripe_configured() -> bool:
     return bool(os.getenv("STRIPE_SECRET_KEY", "").strip())
 
@@ -182,6 +187,9 @@ def start_checkout(
         return assign_plan(tenant_id, "developer", provider="stub")
 
     if not stripe_configured() or not plan.stripe_price_id():
+        if not stub_enabled():
+            # Without this, any tenant admin could give themselves a paid plan for free.
+            raise RuntimeError("Billing is not set up yet. Contact us to change plans.")
         # Local / pilot path: immediate stub upgrade.
         summary = assign_plan(tenant_id, plan.code, provider="stub")
         summary["checkout"] = {

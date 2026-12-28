@@ -120,7 +120,14 @@ def run_experiment(body: ExperimentRequest) -> Dict[str, Any]:
 
 @router.get("/experiments", summary="Experiment log (summaries)")
 def list_experiments() -> Dict[str, Any]:
-    return {"experiments": get_store().list_experiments(), "llm_judge_enabled": llm_judge_enabled()}
+    from app.llm import judge
+
+    st = judge.status()
+    return {
+        "experiments": get_store().list_experiments(),
+        "llm_judge_enabled": llm_judge_enabled(),
+        "llm_judge": {"provider": st["provider"], "model": st["model"], "switched_on": st["switched_on"], "missing": st["missing"]},
+    }
 
 
 @router.get("/experiments/{experiment_id}", summary="One experiment with per-example results and traces")

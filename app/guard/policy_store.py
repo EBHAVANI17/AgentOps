@@ -1,14 +1,14 @@
-"""Per-tenant guard policy (deny / approval prefixes, regions, argument rules, PII, data-loss). Env is the global default."""
+"""Per-tenant guard policy (deny / approval prefixes, regions, argument rules, PII, data-loss, prompt injection). Env is the global default."""
 
 from __future__ import annotations
 
 import logging
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Optional
 
 from app.guard.arg_rules import ArgRule, ArgRuleError, env_rules, parse_rules
-from app.guard import dlp
+from app.guard import dlp, injection
 from app.guard.pii import PiiPolicy, db_policy, env_policy, parse_policy
 
 logger = logging.getLogger("agentops.guard.policy_store")
@@ -34,12 +34,16 @@ class TenantGuardPolicy:
     dlp: dlp.DlpPolicy = dlp.DlpPolicy()
     # Set when the data-loss policy could not be read; actions that send or move data are denied.
     dlp_error: Optional[str] = None
+    injection: injection.InjectionPolicy = injection.InjectionPolicy()
+    # Set when the prompt-injection setting could not be read; findings then need approval.
+    injection_error: Optional[str] = None
 
 
 def env_defaults() -> TenantGuardPolicy:
     rules, rules_error = env_rules()
     pii_policy, pii_error = env_policy()
     dlp_policy, dlp_error = dlp.env_policy()
+    injection_policy, injection_error = injection.env_policy()
     return TenantGuardPolicy(
         tenant_id="*",
         deny_prefixes=tuple(_prefixes("AGENTOPS_GUARD_DENY")),
@@ -56,6 +60,8 @@ def env_defaults() -> TenantGuardPolicy:
         pii_error=pii_error,
         dlp=dlp_policy,
         dlp_error=dlp_error,
+        injection=injection_policy,
+        injection_error=injection_error,
     )
 
 
@@ -73,6 +79,10 @@ def get_tenant_policy(tenant_id: str) -> TenantGuardPolicy:
     from app.db.session import tenant_session
 
     defaults = env_defaults()
+    from app.security import demo
+
+    if demo.is_demo_tenant(tenant_id):
+        defaults = demo.policy(defaults)
     try:
         with tenant_session(tenant_id) as session:
             row = session.execute(
@@ -87,33 +97,9 @@ def get_tenant_policy(tenant_id: str) -> TenantGuardPolicy:
             ).mappings().one_or_none()
     except Exception:  # noqa: BLE001
         logger.debug("tenant policy lookup unavailable", exc_info=True)
-        return TenantGuardPolicy(
-            tenant_id=tenant_id,
-            deny_prefixes=defaults.deny_prefixes,
-            approval_required_prefixes=defaults.approval_required_prefixes,
-            allowed_regions=defaults.allowed_regions,
-            source="env",
-            arg_rules=defaults.arg_rules,
-            arg_rules_error=defaults.arg_rules_error,
-            pii=defaults.pii,
-            pii_error=defaults.pii_error,
-            dlp=defaults.dlp,
-            dlp_error=defaults.dlp_error,
-        )
+        return replace(defaults, tenant_id=tenant_id)
     if row is None:
-        return TenantGuardPolicy(
-            tenant_id=tenant_id,
-            deny_prefixes=defaults.deny_prefixes,
-            approval_required_prefixes=defaults.approval_required_prefixes,
-            allowed_regions=defaults.allowed_regions,
-            source="env",
-            arg_rules=defaults.arg_rules,
-            arg_rules_error=defaults.arg_rules_error,
-            pii=defaults.pii,
-            pii_error=defaults.pii_error,
-            dlp=defaults.dlp,
-            dlp_error=defaults.dlp_error,
-        )
+        return replace(defaults, tenant_id=tenant_id)
     # A tenant row owns its rules, even an empty list. Before migration e2e5017 the
     # column is absent; fall back to the env rules then.
     if "arg_rules" in row:
@@ -130,6 +116,11 @@ def get_tenant_policy(tenant_id: str) -> TenantGuardPolicy:
         dlp_policy, dlp_error = dlp.db_policy(row["dlp_policy"])
     else:
         dlp_policy, dlp_error = defaults.dlp, defaults.dlp_error
+    # NULL (or no column before migration e2e5025) means the env default applies.
+    if row.get("injection_policy") is not None:
+        injection_policy, injection_error = injection.db_policy(row["injection_policy"])
+    else:
+        injection_policy, injection_error = defaults.injection, defaults.injection_error
     return TenantGuardPolicy(
         tenant_id=str(row["tenant_id"]),
         deny_prefixes=tuple(row["deny_prefixes"] or ()),
@@ -144,6 +135,8 @@ def get_tenant_policy(tenant_id: str) -> TenantGuardPolicy:
         pii_error=pii_error,
         dlp=dlp_policy,
         dlp_error=dlp_error,
+        injection=injection_policy,
+        injection_error=injection_error,
     )
 
 
@@ -157,10 +150,11 @@ def upsert_tenant_policy(
     arg_rules: Optional[list[dict[str, Any]]] = None,
     pii: Optional[dict[str, Any]] = None,
     dlp_policy: Optional[dict[str, Any]] = None,
+    injection_policy: Optional[dict[str, Any]] = None,
 ) -> TenantGuardPolicy:
-    """Save the tenant's policy. `arg_rules`, `pii` or `dlp_policy` = None leave the stored value unchanged.
+    """Save the tenant's policy. A None `arg_rules`, `pii`, `dlp_policy` or `injection_policy` leaves the stored value unchanged.
 
-    Raises ArgRuleError, PiiPolicyError or DlpPolicyError (before writing anything) when one is invalid.
+    Raises ArgRuleError, PiiPolicyError, DlpPolicyError or InjectionPolicyError (before writing anything) when one is invalid.
     """
     import json
 
@@ -177,6 +171,7 @@ def upsert_tenant_policy(
     new_rules = parse_rules(arg_rules) if arg_rules is not None else None
     new_pii = parse_policy(pii) if pii is not None else None
     new_dlp = dlp.parse_policy(dlp_policy) if dlp_policy is not None else None
+    new_injection = injection.parse_policy(injection_policy) if injection_policy is not None else None
     with tenant_session(tenant_id) as session:
         session.execute(
             sa.text(
@@ -232,5 +227,16 @@ def upsert_tenant_policy(
                     """
                 ),
                 {"t": tenant_id, "dlp": json.dumps(new_dlp.to_dict())},
+            )
+        if new_injection is not None:
+            session.execute(
+                sa.text(
+                    """
+                    UPDATE public.tenant_guard_policies
+                    SET injection_policy = CAST(:inj AS jsonb)
+                    WHERE tenant_id = :t
+                    """
+                ),
+                {"t": tenant_id, "inj": json.dumps(new_injection.to_dict())},
             )
     return get_tenant_policy(tenant_id)

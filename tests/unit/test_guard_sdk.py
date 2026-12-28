@@ -319,3 +319,11 @@ def test_framework_detected_from_class_hierarchy(guard):
     assert guard_tool(MyCrewTool(), guard).run(query="q") == "q"
     d = STORE.recent(None, 1)[0]
     assert d.source == "crewai" and d.action == "tool:search_docs"
+
+
+def test_report_sends_llm_usage(guard):
+    d = guard.check("llm:answer", resource="ticket://42")
+    guard.report(d, ok=True, output="done",
+                 usage={"model": "claude-sonnet-5-6", "input_tokens": 900, "output_tokens": 120, "cost_usd": 0.004, "junk": 1})
+    stored = STORE.recent(None, 1)[0]
+    assert stored.result["usage"] == {"model": "claude-sonnet-5-6", "input_tokens": 900, "output_tokens": 120, "cost_usd": 0.004}

@@ -89,6 +89,7 @@ def test_login_sets_strict_httponly_cookie_and_unlocks_everything():
         "username": "alice",
         "tenant_id": None,
         "role": None,
+        "demo": False,
         "accounts_configured": True,
     }
     assert c.get("/evals").status_code == 200

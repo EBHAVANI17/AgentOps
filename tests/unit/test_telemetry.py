@@ -213,3 +213,42 @@ def test_category():
     assert category("k8s:restart") == "k8s"
     assert category("mcp:github:delete_repo") == "mcp:github"
     assert category("tool") == "tool"
+
+
+def test_spans_carry_langfuse_and_openinference_tags(key, otel):
+    spans, _ = otel
+    d = _check(key, action="crm:lookup")
+    (check,) = _by_name(spans, "agentops.guard.check")
+    a = check.attributes
+    assert a["openinference.span.kind"] == "GUARDRAIL" and a["langfuse.observation.type"] == "guardrail"
+    assert a["session.id"] == a["langfuse.session.id"] and a["session.id"]
+    assert json.loads(a["input.value"]) == {"agent_id": "billing-bot", "action": "crm:lookup", "resource": "order://1"}
+    assert json.loads(a["output.value"])["decision"] == d["status"]
+    assert SECRET not in json.dumps(dict(a))  # the payload never leaves
+
+
+def test_reported_llm_usage_becomes_genai_attributes_and_metrics(key, otel):
+    spans, metrics = otel
+    d = _check(key, action="crm:lookup")
+    usage = {"model": "claude-sonnet-5-6", "input_tokens": 1200, "output_tokens": 300, "cost_usd": 0.0081}
+    r = client.post(f"/api/v1/guard/decisions/{d['decision_id']}/result",
+                    json={"status": "succeeded", "usage": usage}, headers=_h(key))
+    assert r.status_code == 200 and r.json()["result"]["usage"] == usage
+    (result,) = _by_name(spans, "agentops.action.result")
+    a = result.attributes
+    assert a["openinference.span.kind"] == "TOOL"
+    assert (a["gen_ai.request.model"], a["gen_ai.usage.input_tokens"], a["gen_ai.usage.output_tokens"]) == ("claude-sonnet-5-6", 1200, 300)
+    assert (a["llm.token_count.prompt"], a["llm.token_count.completion"], a["llm.token_count.total"]) == (1200, 300, 1500)
+    tokens = {p.attributes["gen_ai.token.type"]: p.value for p in _points(metrics, "agentops.llm.tokens")}
+    assert tokens == {"input": 1200, "output": 300}
+    assert _points(metrics, "agentops.llm.cost")[0].value == pytest.approx(0.0081)
+
+
+def test_usage_is_validated(key, otel):
+    d = _check(key, action="crm:lookup")
+    r = client.post(f"/api/v1/guard/decisions/{d['decision_id']}/result",
+                    json={"status": "succeeded", "usage": {"input_tokens": -1}}, headers=_h(key))
+    assert r.status_code == 422
+    r = client.post(f"/api/v1/guard/decisions/{d['decision_id']}/result",
+                    json={"status": "succeeded", "usage": {"model": "bad model<script>"}}, headers=_h(key))
+    assert r.status_code == 422

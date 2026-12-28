@@ -106,6 +106,10 @@ def channels() -> dict[str, str]:
 
 
 def channel_for(tenant_id: str) -> Optional[str]:
+    from app.security import demo
+
+    if demo.is_demo_tenant(tenant_id):
+        return None  # the public demo never posts to a real channel
     mapping = channels()
     return mapping.get(tenant_id) or mapping.get("*")
 

@@ -121,11 +121,36 @@ export interface RunContext {
   grant?: string;
 }
 
+/** LLM usage behind an action. Shows on the agent report card and in Langfuse / Phoenix traces. */
+export interface LlmUsage {
+  model?: string;
+  inputTokens?: number;
+  outputTokens?: number;
+  costUsd?: number;
+}
+
+export interface GroundingOptions {
+  reference?: string;
+  threshold?: number;
+  engine?: "lexical" | "llm";
+}
+
+export interface GroundingResult {
+  verdict: "grounded" | "ungrounded";
+  reason: string;
+  engine: string;
+  metrics: { faithfulness: number; answer_relevancy: number; context_precision: number | null; context_recall: number | null };
+  claims: number;
+  unsupported: { claim: string; why: string }[];
+  threshold: number;
+}
+
 export interface ReportOptions {
   ok: boolean;
   output?: unknown;
   error?: unknown;
   durationMs?: number;
+  usage?: LlmUsage;
 }
 
 export interface BlockOptions {
@@ -438,11 +463,35 @@ export class Guard {
       error: text(options.error),
     };
     if (options.durationMs !== undefined) body.duration_ms = Math.max(0, Math.round(options.durationMs * 1000) / 1000);
+    if (options.usage) {
+      const u = options.usage;
+      const usage: Record<string, unknown> = {};
+      if (u.model) usage.model = u.model;
+      if (u.inputTokens !== undefined) usage.input_tokens = u.inputTokens;
+      if (u.outputTokens !== undefined) usage.output_tokens = u.outputTokens;
+      if (u.costUsd !== undefined) usage.cost_usd = u.costUsd;
+      body.usage = usage;
+    }
     try {
       await this.#call("POST", `/api/v1/guard/decisions/${encodeURIComponent(decision.decisionId)}/result`, body);
     } catch {
       /* reporting is best effort */
     }
+  }
+
+  /**
+   * Is `answer` backed by `contexts`? Resolves to verdict ("grounded" | "ungrounded"), reason,
+   * metrics (faithfulness, answer_relevancy, context_precision, context_recall) and unsupported claims.
+   */
+  async checkGrounding(question: string, answer: string, contexts: string[], options: GroundingOptions = {}): Promise<GroundingResult> {
+    return (await this.#call("POST", "/api/v1/guard/grounding", {
+      question,
+      answer,
+      contexts,
+      reference: options.reference ?? "",
+      threshold: options.threshold ?? 0.8,
+      engine: options.engine ?? "lexical",
+    })) as unknown as GroundingResult;
   }
 
   /** Put something this client refused on its own into the audit trail. Never throws. */

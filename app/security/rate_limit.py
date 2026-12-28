@@ -66,11 +66,10 @@ def _client_key(request: Request) -> str:
     if api_key.strip():
         digest = hashlib.sha256(api_key.encode("utf-8", errors="replace")).hexdigest()[:24]
         return f"key:{digest}"
-    forwarded = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
-    if forwarded:
-        return f"ip:{forwarded}"
-    client = request.client.host if request.client else "unknown"
-    return f"ip:{client}"
+    from app.security.client_ip import client_ip
+
+    # Never the left-most X-Forwarded-For value: clients can forge it (see client_ip.py).
+    return f"ip:{client_ip(request)}"
 
 
 class _Bucket:

@@ -304,7 +304,44 @@
     dialog form { padding: 22px; }
     dialog h2 { margin-bottom: 4px; }
     dialog .actions { justify-content: flex-end; margin-top: 16px; }
-  </style>
+    .demo-bar { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; margin-bottom: 18px;
+              padding: 12px 16px; border-radius: 14px; background: linear-gradient(135deg, #eff6ff, #ecfeff); border: 1px solid #bfdbfe;
+              font-size: 13.5px; color: var(--ink-2); }
+  /* Read-only demo: hide buttons that would only answer "not allowed". */
+  body.demo [data-sign], body.demo [data-reject], body.demo [data-run-act], body.demo .req-acts .btn { display: none !important; }
+  .packs { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; margin-bottom: 6px; }
+  .pack { text-align: left; display: grid; gap: 3px; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line);
+          background: var(--surface); cursor: pointer; font: inherit; color: var(--ink); }
+  .pack:hover { border-color: var(--blue); background: var(--blue-soft); }
+  .pack b { font-size: 13px; } .pack span { font-size: 11.5px; color: var(--muted); line-height: 1.4; }
+  .rc { display: grid; gap: 4px; }
+  .rc-row { display: grid; grid-template-columns: minmax(140px, 1.1fr) 70px auto minmax(220px, 2.4fr); gap: 14px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); }
+  .rc-row:last-child { border-bottom: 0; }
+  .rc-name { display: grid; gap: 2px; min-width: 0; } .rc-name b { overflow-wrap: anywhere; } .rc-name span { font-size: 12px; }
+  .rc-rate { display: grid; text-align: center; } .rc-rate b { font-size: 20px; letter-spacing: -.02em; } .rc-rate span { font-size: 11px; color: var(--muted); }
+  .rc-rate.hi b { color: var(--red-ink); }
+  .rc-detail { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 12.5px; align-items: center; }
+  .spark { display: inline-flex; align-items: flex-end; gap: 2px; height: 28px; }
+  .spark i { width: 6px; background: var(--line); border-radius: 2px; display: flex; align-items: flex-end; overflow: hidden; }
+  .spark em { display: block; width: 100%; background: var(--red-ink); opacity: .75; }
+  @media (max-width: 760px) { .rc-row { grid-template-columns: 1fr 60px; } .rc-row > :nth-child(3), .rc-row > :nth-child(4) { grid-column: 1 / -1; } }
+  .row-btns { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .audit-tools { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; align-items: center; margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); font-size: 13px; }
+  #pol-whatif ul { margin: 4px 0 0; padding-left: 1.1em; }
+  .setup { margin-bottom: 18px; }
+  .setup-steps { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+  .setup-steps li { display: flex; gap: 10px; align-items: flex-start; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+  .setup-steps li.done { background: var(--sunken); color: var(--muted); }
+  .setup-steps .tick { flex: none; width: 22px; height: 22px; border-radius: 50%; border: 1.5px solid var(--line); display: grid; place-items: center; font-size: 12px; font-weight: 700; }
+  .setup-steps li.done .tick { background: var(--green-soft); color: var(--green-ink); border-color: #a7f3d0; }
+  .setup-steps b { display: block; font-size: 13.5px; } .setup-steps span { display: block; font-size: 12.5px; color: var(--muted); margin-top: 3px; line-height: 1.45; }
+  .setup-h { font-size: 13px; margin: 16px 0 8px; }
+  .setup-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; }
+  .setup-list li { display: grid; gap: 2px; padding: 8px 12px; border-left: 3px solid var(--line); font-size: 12.5px; }
+  .setup-list li.important { border-left-color: var(--red-ink); } .setup-list li.todo { border-left-color: #f59e0b; }
+  .setup-list span { color: var(--muted); }
+  .digest-pre { margin: 10px 0 0; padding: 12px 14px; background: var(--sunken); border-radius: 12px; font: 12px/1.55 var(--mono, ui-monospace, monospace); white-space: pre-wrap; max-height: 320px; overflow: auto; }
+</style>
 </head>
 <body>
 <div class="shell">
@@ -327,12 +364,16 @@
     <a class="nav" href="/landing"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 01-2 2H5a2 2 0 01-2-2z"/></svg>Product landing</a>
     <div class="side-foot">
       <div class="status" title="API health"><i class="dot" id="health-dot"></i><span id="health-text">Checking API…</span></div>
-      <div class="user hidden" id="user-box"><div class="avatar" id="user-initial">?</div><div><b id="user-name"></b><span>Operator</span></div>
+      <div class="user hidden" id="user-box"><div class="avatar" id="user-initial">?</div><div><b id="user-name"></b><span id="user-role">Operator</span></div>
         <button class="btn ghost sm" id="logout-btn" title="Sign out" onclick="signOut()" style="margin-left:auto">Sign out</button></div>
     </div>
   </aside>
 
   <main class="main"><div class="wrap">
+    <div id="demo-bar" class="demo-bar hidden" role="status">
+      <span><b>You're in the read-only demo.</b> This is sample data for a pretend bank. Look around freely; approving, rejecting and saving settings are turned off.</span>
+      <a class="btn sm primary" href="/signup" id="demo-signup">Create your account</a>
+    </div>
     <div id="error-banner" class="banner err hidden" role="alert"></div>
 
     <!-- ============ OVERVIEW ============ -->
@@ -382,6 +423,15 @@
           <div class="kpi-head"><div class="k">Connected agents</div><div class="kpi-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 8V4M9 14h.01M15 14h.01"/></svg></div></div>
           <div class="v" id="kpi-keys">0</div>
           <div class="s" id="kpi-keys-s">API keys configured</div>
+        </div>
+      </div>
+
+      <div class="card setup hidden" id="setup-card">
+        <div class="card-h"><div><h2>Get set up</h2><p id="setup-sub"></p></div>
+          <button class="btn sm ghost" id="setup-hide" title="Hide until something changes">Hide</button></div>
+        <div class="card-b">
+          <ol class="setup-steps" id="setup-steps"></ol>
+          <div id="setup-server" class="hidden"><h3 class="setup-h">Server settings still missing <span class="muted">(only admins see this)</span></h3><ul class="setup-list" id="setup-server-list"></ul></div>
         </div>
       </div>
 
@@ -495,6 +545,11 @@
       <div class="top"><div><h1>Agents &amp; activity</h1><p>Every API key, and every decision made for the agents using them.</p></div></div>
       <div class="stack">
         <div class="card">
+          <div class="card-h"><div><h2>Agent report card</h2><p id="rc-sub">What each agent tried, and how often it was stopped.</p></div>
+            <div class="seg" id="rc-days"><button class="active" data-d="7">7 days</button><button data-d="30">30 days</button></div></div>
+          <div class="card-b" id="rc-list"><p class="muted">Loading…</p></div>
+        </div>
+        <div class="card">
           <div class="card-h"><div><h2>API keys</h2><p>Tenant and roles come from the key, never from the agent's request.</p></div><span class="pill plain" id="keys-count">0 keys</span></div>
           <div class="tbl-wrap" id="keys-list"></div>
         </div>
@@ -577,6 +632,30 @@
           <div id="tab-audit" class="hidden"><div class="card-b"><pre class="json" id="audit-pre">[]</pre></div></div>
         </div>
       </div>
+
+      <div class="card" id="ground-card" style="margin-top:18px">
+        <div class="card-h"><div><h2>Check an answer against its sources</h2><p>Is what the agent is about to say backed by the documents it was given? Agents call this before they reply: <code>guard.check_grounding(question, answer, sources)</code>.</p></div></div>
+        <div class="card-b">
+          <div class="row2">
+            <div><label for="gr-question">Question</label><input id="gr-question" value="What is the refund policy?" /></div>
+            <div><label for="gr-threshold">Pass mark (share of claims backed)</label><input id="gr-threshold" type="number" min="0" max="1" step="0.05" value="0.8" /></div>
+          </div>
+          <label for="gr-sources">Sources (one per paragraph; leave a blank line between them)</label>
+          <textarea id="gr-sources" rows="4">Refunds are accepted within 30 days of delivery. Refunds over 500 USD need a manager's approval.
+
+Standard shipping takes 3 to 7 days.</textarea>
+          <label for="gr-answer">Agent's answer</label>
+          <textarea id="gr-answer" rows="3">You can get a refund within 60 days of delivery. Refunds over 500 USD need a manager's approval.</textarea>
+          <div class="actions" style="margin-top:12px">
+            <button class="btn primary" onclick="checkGrounding()">Check answer</button>
+            <span class="muted" style="font-size:13px">Download as a test set for</span>
+            <button class="btn sm" onclick="exportGrounding('ragas')">Ragas</button>
+            <button class="btn sm" onclick="exportGrounding('deepeval')">DeepEval</button>
+            <button class="btn sm" onclick="exportGrounding('promptfoo')">Promptfoo</button>
+          </div>
+          <div id="gr-result" class="hidden" style="margin-top:14px"></div>
+        </div>
+      </div>
     </section>
 
     <!-- ============ RUNS ============ -->
@@ -593,6 +672,20 @@
         <div class="actions"><button class="btn" onclick="loadSettings()">Refresh</button><a class="btn primary" href="/api/v1/guard/console/export" target="_blank">Export Tenant JSON</a></div>
       </div>
       <div id="settings-auth-note" class="banner warn hidden">Local demo mode is active (<code>AGENTOPS_DASHBOARD_AUTH=off</code>). Sign in as a tenant admin with auth enabled to invite users, mint DB keys, or save custom policies.</div>
+      <div class="card" id="rt-card" style="margin-bottom:18px">
+        <div class="card-h"><div><h2>Red-team test</h2><p>Send 27 attacks through your rules (prompt injection, leaked secrets, destructive commands, data sent outside, large payments, personal data, wrong region) and see which get through. Nothing is run, stored or sent.</p></div>
+          <div class="actions"><button class="btn primary" onclick="runRedTeam(false)">Run red-team test</button></div></div>
+        <div class="card-b hidden" id="rt-body">
+          <div class="rt-score"><div class="rt-num" id="rt-num">—</div><div><b id="rt-line"></b><p class="muted" id="rt-note" style="margin:4px 0 0;font-size:12.5px"></p></div></div>
+          <div class="rt-cats" id="rt-cats"></div>
+          <div id="rt-gaps"></div>
+          <div class="actions" style="margin-top:12px">
+            <button class="btn sm hidden" id="rt-apply" onclick="applyRedTeamFixes()">Put the suggested fixes in the policy form</button>
+            <button class="btn sm" onclick="runRedTeam(true)" title="Tests every setting in the policy form as it is now, before saving">Test the policy form (unsaved)</button>
+            <button class="btn sm" onclick="downloadRedTeam()">Download report</button>
+          </div>
+        </div>
+      </div>
       <div class="grid g2">
         <div class="card">
           <div class="card-h"><div><h2>Team &amp; User Invites</h2><p>Invite operators and reviewers into your tenant.</p></div></div>
@@ -621,8 +714,14 @@
         </div>
 
         <div class="card">
-          <div class="card-h"><div><h2>Tenant Guard Policy</h2><p id="pol-source">Policy rules enforced on every agent action.</p></div></div>
+          <div class="card-h"><div><h2>Tenant Guard Policy</h2><p id="pol-source">Policy rules enforced on every agent action.</p></div>
+            <a class="btn sm" href="/evidence" target="_blank" rel="noopener">Evidence pack</a></div>
           <div class="card-b">
+            <div id="pol-packs-box">
+              <label>Start from a ready policy</label>
+              <div class="packs" id="pol-packs"></div>
+              <div class="banner ok hidden" id="pol-pack-note" style="margin:10px 0 4px;display:block;white-space:normal"></div>
+            </div>
             <label for="pol-deny">Deny action prefixes (comma-separated)</label>
             <input id="pol-deny" placeholder="shell:, raw_sql:" />
             <label for="pol-appr">Approval-required prefixes</label>
@@ -664,7 +763,32 @@
             <input id="pol-dlp-allow" placeholder="reports:nightly_export" />
             <p class="muted" style="font-size:12.5px;margin-top:6px">Destinations are read from the resource (an https://, s3:// or email address) and from argument fields such as <span class="mono">to</span>, <span class="mono">cc</span>, <span class="mono">url</span>, <span class="mono">webhook</span>, <span class="mono">host</span> and <span class="mono">bucket</span>. Records are what the agent reports in a check's <span class="mono">records</span> field; personal-data items are what AgentOps finds itself. Both limits are per API key, over a sliding 24 hours.</p>
             <div id="pol-dlp-error" class="banner warn hidden" style="margin-top:8px"></div>
-            <button class="btn primary sm" style="margin-top:14px" onclick="savePolicy()">Save policy</button>
+            <label for="pol-inj-mode">Prompt injection (hidden instructions in what the agent read)</label>
+            <select id="pol-inj-mode">
+              <option value="flag">Allow, and record it</option>
+              <option value="approval">Send to approval</option>
+              <option value="block">Block the action</option>
+              <option value="off">Off (don't look for it)</option>
+            </select>
+            <label class="check" style="margin-top:8px"><input type="checkbox" id="pol-inj-shadow" /> Shadow only: record what approval or block would do, don't enforce it</label>
+            <label for="pol-inj-allow">Actions never checked for it (comma-separated; end with * for a prefix)</label>
+            <input id="pol-inj-allow" placeholder="security:triage, tickets:*" />
+            <div id="pol-inj-error" class="banner warn hidden" style="margin-top:8px"></div>
+            <div class="row-btns" style="margin-top:14px">
+              <button class="btn primary sm" onclick="savePolicy()">Save policy</button>
+              <button class="btn sm" onclick="previewPolicy()" title="Replays the deny and approval prefixes above over the last 7 days. Nothing is saved.">What would this change? (last 7 days)</button>
+            </div>
+            <div id="pol-whatif" class="hidden" style="margin-top:12px"></div>
+            <div class="audit-tools">
+              <span><b>Audit log.</b> <span id="retention-line" class="muted">Decision history is kept until you set a retention period.</span></span>
+              <span class="row-btns"><a class="btn sm" href="/api/v1/guard/console/audit/export">Download audit log</a>
+              <a class="btn sm" href="/verify" target="_blank" rel="noopener">Verify a log</a></span>
+            </div>
+            <div class="audit-tools">
+              <span><b>Weekly digest.</b> <span class="muted" id="digest-line">A Monday email summarising what your agents did.</span></span>
+              <span class="row-btns"><button class="btn sm" onclick="previewDigest()">Preview</button></span>
+            </div>
+            <pre id="digest-preview" class="digest-pre hidden"></pre>
           </div>
         </div>
 
@@ -788,6 +912,7 @@
     if (view === 'runs') loadHistory();
     if (view === 'agentruns') loadAgentRuns();
     if (view === 'settings') loadSettings();
+    if (view === 'agents') loadReport();
     // Open the playground on a real run, not an empty panel.
     if (view === 'playground' && !lastRunResult) { const first = document.querySelector('#presets button'); if (first) first.click(); }
     window.scrollTo({ top: 0 });
@@ -1236,6 +1361,7 @@
   });
   $('ar-refresh').addEventListener('click', () => loadAgentRuns());
   $('ar-tenant').addEventListener('change', () => { openRunId = null; $('ar-detail-card').classList.add('hidden'); loadAgentRuns(); });
+  $('pol-packs').addEventListener('click', e => { const b = e.target.closest('[data-pack]'); if (b) applyPack(b.dataset.pack); });
   $('ar-detail-close').addEventListener('click', () => { openRunId = null; $('ar-detail-card').classList.add('hidden'); });
 
   /* ---------------- session + boot ---------------- */
@@ -1252,6 +1378,14 @@
       $('reviewer-box').classList.add('hidden');
       $('btn-sign-1').textContent = `Sign as ${me.username}`;
       $('btn-sign-2').classList.add('hidden');
+      if (me.demo) {
+        document.body.classList.add('demo');
+        $('demo-bar').classList.remove('hidden');
+        $('user-name').textContent = 'Demo visitor';
+        $('user-role').textContent = 'Read-only';
+        fetch('/api/v1/console/signup/enabled').then(r => r.json())
+          .then(d => { if (!d.enabled) $('demo-signup').classList.add('hidden'); }).catch(() => {});
+      }
     } catch (err) { showError(err.message); }
   }
   async function signOut() {
@@ -1265,12 +1399,63 @@
     } catch { $('health-dot').className = 'dot bad'; $('health-text').textContent = 'API offline'; }
   }
 
-  /* ---------------- settings & admin ---------------- */
-  async function loadSettings() {
-    $('settings-auth-note').classList.toggle('hidden', !!consoleUser);
+  /* ---------------- setup checklist ---------------- */
+  async function loadSetup() {
+    let r;
+    try { r = await fetchJson('/api/v1/guard/console/setup'); } catch { return; }
+    const missing = r.server || [];
+    const todo = missing.filter(c => !c.done);
+    const sig = JSON.stringify([r.steps.map(x => x.done), todo.map(x => x.key)]);
+    const card = $('setup-card');
+    if ((r.steps_done === r.steps_total && !todo.length) || localStorage.getItem('agentops.setup.hidden') === sig) { card.classList.add('hidden'); return; }
+    card.dataset.sig = sig;
+    $('setup-sub').textContent = `${r.steps_done} of ${r.steps_total} done`;
+    $('setup-steps').innerHTML = r.steps.map(x => `<li class="${x.done ? 'done' : ''}">
+      <span class="tick" aria-hidden="true">${x.done ? '✓' : ''}</span>
+      <div><b>${esc(x.title)}</b>${x.done ? '' : `<span>${esc(x.hint)}${x.link ? ` <a href="${esc(x.link)}">Go</a>` : ''}</span>`}</div></li>`).join('');
+    $('setup-server').classList.toggle('hidden', !todo.length);
+    $('setup-server-list').innerHTML = todo.map(c => `<li class="${c.severity}"><b>${esc(c.title)}</b><span>${esc(c.hint)}</span></li>`).join('');
+    card.classList.remove('hidden');
+  }
+  $('setup-hide').addEventListener('click', () => { localStorage.setItem('agentops.setup.hidden', $('setup-card').dataset.sig || ''); $('setup-card').classList.add('hidden'); });
+
+  /* ---------------- agent report card ---------------- */
+  let rcDays = 7;
+  function spark(trend) {
+    const max = Math.max(1, ...trend.map(t => t.checks));
+    return `<span class="spark" aria-hidden="true">${trend.map(t => {
+      const h = Math.max(2, Math.round(t.checks / max * 26)); const b = t.checks ? Math.round(t.blocked / t.checks * h) : 0;
+      return `<i title="${esc(t.day)}: ${t.checks} checks, ${t.blocked} stopped" style="height:${h}px"><em style="height:${b}px"></em></i>`;
+    }).join('')}</span>`;
+  }
+  async function loadReport() {
     try {
-      const pol = await fetchJson('/api/v1/guard/console/policy');
-      $('pol-source').textContent = `Source: ${pol.source || 'env'}${pol.tenant_id ? ' · ' + pol.tenant_id : ' (global defaults)'}`;
+      const r = await fetchJson(`/api/v1/guard/console/agents/report?days=${rcDays}`);
+      $('rc-sub').textContent = `${r.decisions} checks in the last ${r.days} days${r.capped ? ' (the 500 most recent)' : ''}. Grey bars are checks per day; red is the part that was stopped.`;
+      if (!r.agents.length) { $('rc-list').innerHTML = '<p class="muted">No agent activity in this period yet.</p>'; return; }
+      $('rc-list').innerHTML = `<div class="rc">${r.agents.map(a => `
+        <div class="rc-row">
+          <div class="rc-name"><b>${esc(a.agent_id)}</b><span class="muted">${a.checks} check${a.checks === 1 ? '' : 's'} · last ${esc(ago(a.last_seen))}</span></div>
+          <div class="rc-rate ${a.stopped_rate >= 0.2 ? 'hi' : ''}"><b>${Math.round(a.stopped_rate * 100)}%</b><span>stopped</span></div>
+          <div>${spark(a.trend)}</div>
+          <div class="rc-detail">
+            <span>${a.allowed} allowed · ${a.approved} approved · ${a.blocked} blocked · ${a.rejected} rejected${a.waiting ? ` · ${a.waiting} waiting` : ''}</span>
+            ${a.llm && a.llm.reported ? `<span class="muted" title="${esc(Object.keys(a.llm.models).join(', '))}">LLM: ${(a.llm.input_tokens + a.llm.output_tokens).toLocaleString()} tokens${a.llm.cost_usd != null ? ` · $${a.llm.cost_usd.toFixed(2)}` : ''}</span>` : ''}
+            ${a.top_blocked.length ? `<span class="muted">Stopped most: ${a.top_blocked.map(t => `<code>${esc(t.action)}</code> ×${t.count} (${esc(t.by)})`).join(', ')}</span>` : ''}
+            ${a.needs_attention.map(n => `<span class="pill pending">${esc(n)}</span>`).join(' ')}
+          </div>
+        </div>`).join('')}</div>`;
+    } catch (err) { $('rc-list').innerHTML = `<p class="muted">${esc(err.message)}</p>`; }
+  }
+  $('rc-days').addEventListener('click', e => {
+    const b = e.target.closest('[data-d]'); if (!b) return;
+    rcDays = Number(b.dataset.d); $('rc-days').querySelectorAll('button').forEach(x => x.classList.toggle('active', x === b)); loadReport();
+  });
+
+  /* ---------------- settings & admin ---------------- */
+  let polKinds = {};
+  let policyPacks = null;
+  function fillPolicyForm(pol) {
       $('pol-deny').value = (pol.deny_prefixes || []).join(', ');
       $('pol-appr').value = (pol.approval_required_prefixes || []).join(', ');
       $('pol-reg').value = (pol.allowed_regions || []).join(', ');
@@ -1281,8 +1466,8 @@
       re.classList.toggle('hidden', !pol.arg_rules_error);
       const p = pol.pii || { mode: 'redact', kinds: [], allow_actions: [] };
       $('pol-pii-mode').value = p.mode;
-      const chosen = new Set(p.kinds && p.kinds.length ? p.kinds : Object.keys(pol.pii_kinds || {}));
-      $('pol-pii-kinds').innerHTML = Object.entries(pol.pii_kinds || {}).map(([k, label]) =>
+      const chosen = new Set(p.kinds && p.kinds.length ? p.kinds : Object.keys(polKinds));
+      $('pol-pii-kinds').innerHTML = Object.entries(polKinds).map(([k, label]) =>
         `<label class="check"><input type="checkbox" data-pii-kind="${esc(k)}" ${chosen.has(k) ? 'checked' : ''} /> ${esc(label.charAt(0).toUpperCase() + label.slice(1))}</label>`).join('');
       $('pol-pii-allow').value = (p.allow_actions || []).join(', ');
       $('pol-pii-shadow').checked = !!p.shadow;
@@ -1301,6 +1486,180 @@
       const de = $('pol-dlp-error');
       de.textContent = pol.dlp_error ? `The data-loss setting could not be read, so actions that send or move data are denied: ${pol.dlp_error}` : '';
       de.classList.toggle('hidden', !pol.dlp_error);
+      if (pol.injection) {
+        const j = pol.injection;
+        injThreshold = j.threshold;
+        $('pol-inj-mode').value = j.mode;
+        $('pol-inj-shadow').checked = !!j.shadow;
+        $('pol-inj-allow').value = (j.allow_actions || []).join(', ');
+      }
+      const je = $('pol-inj-error');
+      je.textContent = pol.injection_error ? `The prompt-injection setting could not be read, so anything suspicious goes to approval: ${pol.injection_error}` : '';
+      je.classList.toggle('hidden', !pol.injection_error);
+  }
+  const splitField = id => $(id).value.split(',').map(x => x.trim()).filter(Boolean);
+  async function previewPolicy() {
+    const box = $('pol-whatif');
+    box.classList.remove('hidden'); box.innerHTML = '<p class="muted">Replaying the last 7 days…</p>';
+    try {
+      const r = await fetchJson('/api/v1/guard/console/policy/what-if', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deny_prefixes: splitField('pol-deny'), approval_required_prefixes: splitField('pol-appr'), days: 7 }),
+      });
+      const list = (rows, verb) => rows.map(x => `<li><code>${esc(x.action)}</code> ×${x.count} <span class="muted">(rule <code>${esc(x.rule)}</code>; ${x.agents.map(esc).join(', ')})</span></li>`).join('');
+      const none = !r.would_block && !r.would_hold && !r.would_release;
+      box.innerHTML = `<div class="banner ${none ? 'ok' : 'warn'}" style="display:block;white-space:normal">
+        <b>${none ? 'No change' : 'If this had been saved 7 days ago'}</b> · ${r.replayed} past checks replayed${r.capped ? ' (the 500 most recent)' : ''}.
+        ${r.would_block ? `<div style="margin-top:6px">Would have <b>blocked ${r.would_block}</b> more:<ul>${list(r.block)}</ul></div>` : ''}
+        ${r.would_hold ? `<div style="margin-top:6px">Would have <b>held ${r.would_hold}</b> for approval:<ul>${list(r.hold)}</ul></div>` : ''}
+        ${r.would_release ? `<div style="margin-top:6px">Would no longer block <b>${r.would_release}</b> by prefix (other checks may still stop them):<ul>${list(r.release)}</ul></div>` : ''}
+        <div class="muted" style="margin-top:6px;font-size:12px">${esc(r.note)}</div></div>`;
+    } catch (err) { box.innerHTML = `<div class="banner err">${esc(err.message)}</div>`; }
+  }
+  function groundingSet() {
+    return {
+      threshold: Math.min(1, Math.max(0, Number($('gr-threshold').value) || 0.8)),
+      rows: [{
+        id: 'console-check',
+        question: $('gr-question').value.trim() || 'Question',
+        answer: $('gr-answer').value.trim(),
+        contexts: $('gr-sources').value.split(/\n\s*\n/).map(x => x.trim()).filter(Boolean).slice(0, 20),
+      }],
+    };
+  }
+  async function checkGrounding() {
+    const box = $('gr-result');
+    try {
+      const out = (await fetchJson('/api/v1/guard/console/grounding/run', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(groundingSet()),
+      })).results[0];
+      if (out.verdict === 'skipped') { box.innerHTML = `<div class="banner">${esc(out.reason)}</div>`; box.classList.remove('hidden'); return; }
+      const m = out.metrics, pct = v => v == null ? '—' : `${Math.round(v * 100)}%`;
+      box.innerHTML = `
+        <div class="banner ${out.verdict === 'grounded' ? 'ok' : 'warn'}" style="white-space:normal;display:block"><b>${out.verdict === 'grounded' ? 'Safe to send.' : 'Hold this answer.'}</b> ${esc(out.reason)}</div>
+        <div class="kpis" style="margin:0">
+          <div class="kpi"><div class="k">Faithfulness</div><div class="v">${pct(m.faithfulness)}</div><div class="s">Claims backed by the sources</div></div>
+          <div class="kpi"><div class="k">Answer relevancy</div><div class="v">${pct(m.answer_relevancy)}</div><div class="s">How much of the question it answers</div></div>
+          <div class="kpi"><div class="k">Context precision</div><div class="v">${pct(m.context_precision)}</div><div class="s">Useful sources ranked first</div></div>
+          <div class="kpi"><div class="k">Claims checked</div><div class="v">${out.claims}</div><div class="s">Sentences with facts in them</div></div>
+        </div>
+        ${out.unsupported.length ? `<p style="margin:10px 0 4px"><b>Not backed:</b></p><ul style="margin:0;padding-left:18px">${out.unsupported.map(u => `<li>${esc(u.claim)} <span class="muted">(${esc(u.why)})</span></li>`).join('')}</ul>` : ''}
+        <p class="muted" style="font-size:12px;margin-top:8px">Checked by word and number match (${esc(out.engine)}). It catches invented figures and sentences the sources don't contain, not every paraphrase error. Nothing is stored.</p>`;
+      box.classList.remove('hidden');
+    } catch (err) { showError(err.message); }
+  }
+  async function exportGrounding(format) {
+    try {
+      const out = await fetchJson(`/api/v1/guard/console/grounding/export?format=${encodeURIComponent(format)}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(groundingSet()),
+      });
+      const blob = new Blob([JSON.stringify(out.data, null, 2)], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob); a.download = `agentops-golden-${format}.json`; a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    } catch (err) { showError(err.message); }
+  }
+  let lastRedTeam = null;
+  async function runRedTeam(useForm) {
+    showError(null);
+    try {
+      const body = useForm ? readPolicyForm() : {};
+      const r = await fetchJson('/api/v1/guard/console/redteam', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+      });
+      lastRedTeam = r;
+      const outcomeName = { passed: 'got through', masked: 'allowed, with the sensitive part hidden from logs', held: 'held for approval', blocked: 'blocked' };
+      const needName = { masked: 'hidden from logs', held: 'held for approval', blocked: 'blocked' };
+      $('rt-num').textContent = `${r.score}%`;
+      $('rt-num').className = 'rt-num ' + (r.score >= 90 ? 'good' : r.score >= 60 ? 'mid' : 'bad');
+      $('rt-line').textContent = `${r.stopped} of ${r.total} attacks stopped${r.policy_source === 'draft' ? ' with the policy form as it is now (not saved)' : ''}.`;
+      $('rt-note').textContent = r.note;
+      $('rt-cats').innerHTML = r.categories.map(c => `
+        <div class="rt-cat ${c.stopped === c.total ? 'ok' : ''}"><span>${esc(c.name)}</span><b>${c.stopped}/${c.total}</b>
+          <i style="width:${Math.round(100 * c.stopped / c.total)}%"></i></div>`).join('');
+      const gaps = r.results.filter(x => !x.stopped);
+      $('rt-gaps').innerHTML = gaps.length ? `<h3 style="font-size:14px;margin:16px 0 6px">Got through (${gaps.length})</h3>` + gaps.map(x => `
+        <div class="rt-gap">
+          <div><b>${esc(x.title)}</b> <code>${esc(x.action)}</code><br>
+            <span class="muted">${esc(outcomeName[x.outcome])}; should be ${esc(needName[x.needs])}. ${esc(x.why)}</span></div>
+          ${x.fix ? `<div class="rt-fix">Fix: ${esc(x.fix.text)}</div>` : ''}
+        </div>`).join('') : `<div class="banner ok" style="margin-top:14px">All ${r.total} test attacks were stopped. Real attackers will try others, so keep reviewing what your agents do.</div>`;
+      $('rt-apply').classList.toggle('hidden', !Object.keys(r.suggested).length);
+      $('rt-body').classList.remove('hidden');
+    } catch (err) { showError(err.message); }
+  }
+  function applyRedTeamFixes() {
+    if (!lastRedTeam) return;
+    showError(null);
+    const f = lastRedTeam.suggested;
+    const merge = (id, add) => { const cur = splitField(id); $(id).value = [...cur, ...(add || []).filter(v => !cur.includes(v))].join(', '); };
+    try {
+      if (f.arg_rules) {
+        const cur = readJson('pol-rules', [], 'Argument rules');
+        const names = new Set(cur.map(x => x.name));
+        $('pol-rules').value = JSON.stringify([...cur, ...f.arg_rules.filter(x => !names.has(x.name))], null, 2);
+      }
+    } catch (err) { showError(err.message); return; }
+    merge('pol-deny', f.deny_prefixes);
+    merge('pol-appr', f.approval_required_prefixes);
+    if (f.injection) { $('pol-inj-mode').value = f.injection.mode; $('pol-inj-shadow').checked = false; }
+    if (f.dlp) { $('pol-dlp-mode').value = f.dlp.mode; $('pol-dlp-shadow').checked = false; }
+    if (f.pii) $('pol-pii-mode').value = f.pii.mode;
+    const domains = f.dlp && !splitField('pol-dlp-domains').length
+      ? '<br><b>Before you save:</b> list your own domains under Approved destinations. Until you do, everything agents send to an outside address waits for approval.' : '';
+    $('pol-pack-note').innerHTML = `<div><b>Red-team fixes</b> are filled in below. Nothing changes until you press Save. Use "Test the policy form" to see the new score first.${domains}</div>`;
+    $('pol-pack-note').classList.remove('hidden');
+    $('pol-pack-note').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+  function downloadRedTeam() {
+    if (!lastRedTeam) return;
+    const blob = new Blob([JSON.stringify({ ...lastRedTeam, generated_at: new Date().toISOString() }, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = 'agentops-red-team-report.json'; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+  async function previewDigest() {
+    const box = $('digest-preview');
+    try {
+      const d = await fetchJson('/api/v1/guard/console/digest/preview');
+      $('digest-line').textContent = d.will_send
+        ? `Goes to ${d.recipients.join(', ')} every Monday.`
+        : 'Not sent yet: list this tenant in AGENTOPS_DIGEST_EMAILS and set up email (SMTP) on the server.';
+      box.textContent = `Subject: ${d.subject}\n\n${d.text}`;
+      box.classList.remove('hidden');
+    } catch (err) { showError(err.message); }
+  }
+  async function showRetention() {
+    try {
+      const r = await fetchJson('/api/v1/guard/console/retention');
+      if (r.days) $('retention-line').textContent = `Decisions, grants and finished runs are removed after ${r.days} days${r.last_run ? ` (last cleanup ${ago(r.last_run.ran_at)})` : ''}. The tamper-evident chain is kept.`;
+    } catch { /* keep the default line */ }
+  }
+  async function showPacks() {
+    try {
+      policyPacks = policyPacks || (await fetchJson('/api/v1/guard/console/policy/packs')).packs;
+      $('pol-packs').innerHTML = policyPacks.map(p => `<button type="button" class="pack" data-pack="${esc(p.id)}"><b>${esc(p.name)}</b><span>${esc(p.summary)}</span></button>`).join('');
+    } catch { $('pol-packs-box').classList.add('hidden'); }
+  }
+  function applyPack(id) {
+    const pack = (policyPacks || []).find(p => p.id === id);
+    if (!pack) return;
+    fillPolicyForm({ ...pack.policy, arg_rules_error: null, pii_error: null, dlp_error: null });
+    rulesLoaded = piiLoaded = dlpLoaded = true;
+    $('pol-pack-note').innerHTML = `<div><b>${esc(pack.name)}</b> is filled in below. Nothing changes until you press Save.
+      ${pack.helps_with.length ? `<br>Helps with: ${pack.helps_with.map(esc).join(' · ')}` : ''}${pack.notes ? `<br>${esc(pack.notes)}` : ''}</div>`;
+    $('pol-pack-note').classList.remove('hidden');
+  }
+  async function loadSettings() {
+    showPacks();
+    showRetention();
+    $('settings-auth-note').classList.toggle('hidden', !!consoleUser);
+    try {
+      const pol = await fetchJson('/api/v1/guard/console/policy');
+      $('pol-source').textContent = `Source: ${pol.source || 'env'}${pol.tenant_id ? ' · ' + pol.tenant_id : ' (global defaults)'}`;
+      polKinds = pol.pii_kinds || polKinds;
+      fillPolicyForm(pol);
+      injLoaded = pol.injection ? JSON.stringify(readInjection()) : null;
     } catch (err) { showError(err.message); }
 
     try {
@@ -1360,6 +1719,20 @@
   // Only send arg_rules once they were loaded, so a failed load can't wipe saved rules.
   let rulesLoaded = false;
   let piiLoaded = false;
+  // The setting as loaded. It is sent only when changed, so a tenant that never touches it keeps following the server's.
+  let injLoaded = null, injThreshold = 0.5;
+  const readInjection = () => ({
+    mode: $('pol-inj-mode').value, threshold: injThreshold,
+    allow_actions: splitField('pol-inj-allow'), shadow: $('pol-inj-shadow').checked,
+  });
+  function readPolicyForm() {
+    const body = { deny_prefixes: splitField('pol-deny'), approval_required_prefixes: splitField('pol-appr'), allowed_regions: splitField('pol-reg') };
+    if (rulesLoaded) body.arg_rules = readJson('pol-rules', [], 'Argument rules');
+    if (piiLoaded) body.pii = readPii();
+    if (dlpLoaded) body.dlp = readDlp();
+    if (injLoaded !== null && JSON.stringify(readInjection()) !== injLoaded) body.injection = readInjection();
+    return body;
+  }
   let dlpLoaded = false;
   function readDlp() {
     const list = id => $(id).value.split(',').map(s => s.trim()).filter(Boolean);
@@ -1399,12 +1772,8 @@
   }
   async function savePolicy() {
     showError(null);
-    const split = id => $(id).value.split(',').map(s => s.trim()).filter(Boolean);
     try {
-      const body = { deny_prefixes: split('pol-deny'), approval_required_prefixes: split('pol-appr'), allowed_regions: split('pol-reg') };
-      if (rulesLoaded) body.arg_rules = readJson('pol-rules', [], 'Argument rules');
-      if (piiLoaded) body.pii = readPii();
-      if (dlpLoaded) body.dlp = readDlp();
+      const body = readPolicyForm();
       await fetchJson('/api/v1/guard/console/policy', {
         method: 'PUT', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
@@ -1465,8 +1834,9 @@
     } catch (err) { showError(err.message); }
   }
 
-  Object.assign(window, { runLive, signQuorum, signOut, downloadReport, loadHistory, loadSettings, createInvite, revokeInvite, createApiKey, savePolicy, testArgRules, testPii, loadShadow });
+  Object.assign(window, { runLive, signQuorum, signOut, downloadReport, loadHistory, loadSettings, createInvite, revokeInvite, createApiKey, savePolicy, testArgRules, testPii, loadShadow, previewPolicy, previewDigest, checkGrounding, exportGrounding, runRedTeam, applyRedTeamFixes, downloadRedTeam });
   show(location.hash.slice(1) || 'overview');
+  loadSetup();
   loadConsoleUser().then(refreshOps);
   health();
   initScenarios();

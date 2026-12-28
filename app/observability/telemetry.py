@@ -20,14 +20,27 @@ What is sent (payloads and tool outputs never are):
     agentops.guard.approval       the wait for reviewers, from request to approve/reject/expiry
     agentops.action.result        what happened when the agent ran the action
     agentops.guard.blocked        something a client (the MCP gateway) refused on its own
+    agentops.eval.grounding       one answer-grounding check (POST /guard/grounding): scores only
   If the agent sends a W3C `traceparent` header (the Python SDK does when the agent itself
   uses OpenTelemetry), the check joins the agent's own trace.
+
+  LLM observability tools (Langfuse, Arize Phoenix) read the same spans: each check is tagged
+  as a guardrail (OpenInference `openinference.span.kind=GUARDRAIL`, Langfuse
+  `langfuse.observation.type=guardrail`), each reported result as a tool call, with
+  `input.value` / `output.value` (action, resource, decision, reason; never the payload) and a
+  session id (the agent run, else the trace id) so one run's steps group together. A result that
+  reports LLM usage carries the OpenTelemetry GenAI and OpenInference token attributes.
+  Point OTEL_EXPORTER_OTLP_ENDPOINT at Langfuse or Phoenix (README: "LLM observability") and set
+  OTEL_METRICS_EXPORTER=none, since neither takes OTLP metrics.
 
   Metrics
     agentops.guard.decisions      counter: final outcomes by decision, source, action category
     agentops.guard.check.duration histogram (ms): time to decide
     agentops.guard.approval.wait  histogram (s): time reviewers took
     agentops.action.results       counter: reported outcomes (succeeded / failed)
+    agentops.llm.tokens           counter: LLM tokens agents reported, by direction and model
+    agentops.llm.cost             counter (USD): LLM cost agents reported, by model
+    agentops.eval.grounding       counter: answer-grounding checks by verdict
 
 Telemetry must never break a decision: every hook swallows its own errors.
 """
@@ -163,6 +176,15 @@ class Telemetry:
             "results": self._meter.create_counter(
                 "agentops.action.results", unit="{result}", description="Outcomes agents reported."
             ),
+            "tokens": self._meter.create_counter(
+                "agentops.llm.tokens", unit="{token}", description="LLM tokens agents reported."
+            ),
+            "cost": self._meter.create_counter(
+                "agentops.llm.cost", unit="USD", description="LLM cost agents reported."
+            ),
+            "grounding": self._meter.create_counter(
+                "agentops.eval.grounding", unit="{check}", description="Answer grounding checks, by verdict."
+            ),
         }
         with self._lock:
             self._contexts.clear()
@@ -214,6 +236,46 @@ class Telemetry:
             attrs["agentops.approval.rejected_by"] = d.rejected_by
         if d.violations:
             attrs["agentops.violations"] = [v[:_TEXT_LIMIT] for v in d.violations]
+        return attrs
+
+    @staticmethod
+    def _semantic(d: "Decision", kind: str, output: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+        """Tags Langfuse and Phoenix (OpenInference) understand. Never the payload."""
+        import json
+
+        session = d.run_id or d.trace_id or d.decision_id
+        attrs: dict[str, Any] = {
+            "openinference.span.kind": kind,
+            "langfuse.observation.type": kind.lower(),
+            "session.id": session,
+            "langfuse.session.id": session,
+            "input.mime_type": "application/json",
+            "input.value": json.dumps(
+                {"agent_id": d.agent_id, "action": d.action, "resource": d.resource[:_TEXT_LIMIT]}
+            ),
+            "output.mime_type": "application/json",
+            "output.value": json.dumps(
+                output if output is not None else {"decision": d.status, "reason": (d.reason or "")[:_TEXT_LIMIT]}
+            ),
+            "metadata": json.dumps({"tenant_id": d.tenant_id, "decision_id": d.decision_id}),
+        }
+        return attrs
+
+    @staticmethod
+    def _usage_attrs(usage: Mapping[str, Any]) -> dict[str, Any]:
+        attrs: dict[str, Any] = {}
+        model = str(usage.get("model") or "")[:100]
+        tin, tout = usage.get("input_tokens"), usage.get("output_tokens")
+        if model:
+            attrs.update({"gen_ai.request.model": model, "llm.model_name": model})
+        if tin is not None:
+            attrs.update({"gen_ai.usage.input_tokens": int(tin), "llm.token_count.prompt": int(tin)})
+        if tout is not None:
+            attrs.update({"gen_ai.usage.output_tokens": int(tout), "llm.token_count.completion": int(tout)})
+        if tin is not None or tout is not None:
+            attrs["llm.token_count.total"] = int(tin or 0) + int(tout or 0)
+        if usage.get("cost_usd") is not None:
+            attrs["agentops.llm.cost_usd"] = float(usage["cost_usd"])
         return attrs
 
     @staticmethod
@@ -272,7 +334,7 @@ class Telemetry:
                 context=self._incoming(headers),
                 kind=SpanKind.SERVER,
                 start_time=started_ns,
-                attributes=self._attrs(decision),
+                attributes={**self._attrs(decision), **self._semantic(decision, "GUARDRAIL")},
             )
             from opentelemetry import trace
 
@@ -335,6 +397,9 @@ class Telemetry:
             attrs["agentops.result.status"] = str(result.get("status"))
             if duration is not None:
                 attrs["agentops.result.duration_ms"] = float(duration)
+            usage = result.get("usage") or {}
+            attrs.update(self._semantic(decision, "TOOL", {"status": str(result.get("status"))}))
+            attrs.update(self._usage_attrs(usage))
             span = self._tracer.start_span(
                 "agentops.action.result", context=self._parent(decision.decision_id), start_time=start, attributes=attrs
             )
@@ -344,8 +409,46 @@ class Telemetry:
             self._instruments["results"].add(
                 1, {**self._metric_attrs(decision), "agentops.result.status": str(result.get("status"))}
             )
+            if usage:
+                model = {"gen_ai.request.model": str(usage.get("model") or "unknown")[:100]}
+                base = {**self._metric_attrs(decision), **model}
+                for direction, field in (("input", "input_tokens"), ("output", "output_tokens")):
+                    if usage.get(field):
+                        self._instruments["tokens"].add(int(usage[field]), {**base, "gen_ai.token.type": direction})
+                if usage.get("cost_usd"):
+                    self._instruments["cost"].add(float(usage["cost_usd"]), base)
         except Exception:
             _log.warning("telemetry: could not record a result", exc_info=True)
+
+    def record_grounding(self, tenant_id: str, out: Mapping[str, Any], *, started_ns: int) -> None:
+        """One EVALUATOR span per grounding check, with the scores. Never the answer or sources."""
+        if not self.enabled:
+            return
+        try:
+            import json
+
+            metrics = out.get("metrics") or {}
+            attrs: dict[str, Any] = {
+                "openinference.span.kind": "EVALUATOR",
+                "langfuse.observation.type": "evaluator",
+                "agentops.tenant.id": tenant_id,
+                "agentops.grounding.verdict": str(out.get("verdict")),
+                "agentops.grounding.engine": str(out.get("engine")),
+                "agentops.grounding.claims": int(out.get("claims") or 0),
+                "agentops.grounding.unsupported": len(out.get("unsupported") or []),
+                "output.mime_type": "application/json",
+                "output.value": json.dumps({"verdict": out.get("verdict"), "metrics": metrics}),
+            }
+            for name, value in metrics.items():
+                if value is not None:
+                    attrs[f"agentops.grounding.{name}"] = float(value)
+            span = self._tracer.start_span("agentops.eval.grounding", start_time=started_ns, attributes=attrs)
+            span.end()
+            self._instruments["grounding"].add(
+                1, {"agentops.tenant.id": tenant_id, "agentops.grounding.verdict": str(out.get("verdict"))}
+            )
+        except Exception:
+            _log.warning("telemetry: could not record a grounding check", exc_info=True)
 
     def record_blocked(self, decision: "Decision", headers: Optional[Mapping[str, str]] = None) -> None:
         if not self.enabled:

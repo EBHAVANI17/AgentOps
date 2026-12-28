@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Verify an AgentOps audit log</title>
+  <meta name="description" content="Check that an exported AgentOps audit log was not edited, reordered or cut short. Runs in your browser; nothing is uploaded." />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap" />
+  <link rel="stylesheet" href="/assets/console.css" />
+  <style>
+    body { background: var(--app); }
+    .page { max-width: 860px; margin: 0 auto; padding: 40px 22px 70px; }
+    h1 { font-size: 28px; letter-spacing: -.03em; margin: 0 0 8px; }
+    .lead { color: var(--ink-2); font-size: 15px; line-height: 1.6; margin: 0 0 22px; }
+    section { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 18px 20px; margin-bottom: 14px; }
+    h2 { font-size: 15px; margin: 0 0 4px; }
+    .hint { color: var(--muted); font-size: 13px; margin: 0 0 10px; line-height: 1.5; }
+    textarea { width: 100%; min-height: 110px; font-family: var(--mono, ui-monospace, monospace); font-size: 12px; }
+    .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    .drop { border: 1.5px dashed var(--line); border-radius: 12px; padding: 16px; text-align: center; color: var(--muted); font-size: 13.5px; cursor: pointer; }
+    .drop.over { border-color: var(--blue); background: var(--blue-soft); }
+    .result { border-radius: 14px; padding: 16px 18px; margin-top: 14px; font-size: 14px; line-height: 1.6; }
+    .result.ok { background: var(--green-soft, #ecfdf5); color: var(--green-ink); border: 1px solid #a7f3d0; }
+    .result.bad { background: var(--red-soft); color: var(--red-ink); border: 1px solid #fecaca; }
+    .result.warn { background: var(--amber-soft); color: var(--amber-ink); border: 1px solid #fde68a; }
+    .result b { display: block; font-size: 16px; margin-bottom: 4px; }
+    ul.steps { margin: 6px 0 0; padding-left: 1.1em; }
+    details { margin-top: 10px; font-size: 13px; color: var(--ink-2); }
+    code { font-size: 12px; }
+    a { color: var(--blue); }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <h1>Verify an audit log</h1>
+    <p class="lead">AgentOps writes every decision and approval into a hash chain: each entry includes the fingerprint
+      of the one before, so changing, removing or reordering any entry breaks every later link. This page re-checks
+      an exported log <b>in your browser</b>. Nothing is uploaded, and you don't have to trust the server that made it.</p>
+
+    <section>
+      <h2>1. The exported log</h2>
+      <p class="hint">In the console: Settings → <b>Download audit log</b>. Or with an API key, every page of
+        <code>GET /api/v1/guard/audit/entries</code> merged into one list.</p>
+      <div class="drop" id="drop">Drop the JSON file here, or click to choose it<input type="file" id="file" accept=".json,application/json" hidden /></div>
+      <textarea id="log" placeholder='{"entries": [...], "checkpoint": {...}}' style="margin-top:10px" aria-label="Audit log JSON"></textarea>
+    </section>
+
+    <section>
+      <h2>2. A checkpoint you saved earlier (recommended)</h2>
+      <p class="hint">A checkpoint is the signed fingerprint of the newest entry at the time. Keep one outside AgentOps
+        (a ticket, an email, your own storage). It catches entries cut from the end, which the chain alone can't.
+        Leave empty to use the one inside the export.</p>
+      <textarea id="cp" placeholder='{"tenant_id": "...", "seq": 120, "entry_hash": "...", "issued_at": "...", "signature": {...}}' aria-label="Checkpoint JSON"></textarea>
+    </section>
+
+    <section>
+      <h2>3. Public keys</h2>
+      <p class="hint">Used to check the checkpoint's signature. Filled in from this server's
+        <a href="/.well-known/jwks.json" target="_blank" rel="noopener">/.well-known/jwks.json</a>; paste keys you got another way to check independently.</p>
+      <textarea id="jwks" style="min-height:70px" aria-label="Public keys JSON"></textarea>
+    </section>
+
+    <div class="row"><button class="btn primary" id="go">Verify</button><span class="hint" id="busy" style="margin:0"></span></div>
+    <div id="out" aria-live="polite"></div>
+
+    <details><summary>How the check works</summary>
+      <p>For each entry, in order: the sequence number is the next one; <code>prev_hash</code> equals the previous
+        entry's hash; and SHA-256 of <code>agentops-audit-v1</code>, prev_hash, tenant, seq, event type, subject, time
+        and body, joined by newlines, equals <code>entry_hash</code>. The checkpoint's entry must still be in the chain
+        unchanged, and its Ed25519 signature is checked over <code>agentops-audit-checkpoint-v1</code> plus the
+        canonical JSON of its claims. The same check runs offline with <code>scripts/verify_audit_chain.py</code>.</p>
+    </details>
+  </div>
+  <script>
+  {
+    const $ = id => document.getElementById(id);
+    const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const GENESIS = '0'.repeat(64);
+    const enc = new TextEncoder();
+
+    async function sha256hex(text) {
+      const buf = await crypto.subtle.digest('SHA-256', enc.encode(text));
+      return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
+    }
+    function b64url(s) {
+      s = String(s || '').replace(/-/g, '+').replace(/_/g, '/');
+      while (s.length % 4) s += '=';
+      return Uint8Array.from(atob(s), c => c.charCodeAt(0));
+    }
+    // RFC 8785 for the flat claims a checkpoint has (strings and integers).
+    function canonical(v) {
+      if (v === null || typeof v !== 'object') return JSON.stringify(v);
+      if (Array.isArray(v)) return '[' + v.map(canonical).join(',') + ']';
+      return '{' + Object.keys(v).sort().map(k => JSON.stringify(k) + ':' + canonical(v[k])).join(',') + '}';
+    }
+
+    async function verifyChain(entries) {
+      let prev = GENESIS, expected = 1;
+      const bySeq = new Map();
+      const sorted = [...entries].sort((a, b) => Number(a.seq) - Number(b.seq));
+      if (sorted.length && Number(sorted[0].seq) !== 1) {
+        return { ok: false, msg: `The log starts at entry ${sorted[0].seq}. Export from the first entry to check the whole chain.` };
+      }
+      for (const e of sorted) {
+        const seq = Number(e.seq);
+        if (seq !== expected) return { ok: false, msg: `Entry ${expected} is missing (the next one present is ${seq}).` };
+        if (e.prev_hash !== prev) return { ok: false, msg: `Entry ${seq} doesn't link to entry ${seq - 1}: something before it was changed or removed.` };
+        const text = ['agentops-audit-v1', e.prev_hash, e.tenant_id, String(e.seq), e.event_type, e.subject, e.recorded_at, e.body].join('\n');
+        if (await sha256hex(text) !== e.entry_hash) return { ok: false, msg: `Entry ${seq} (${esc(e.event_type)}) was edited: its content doesn't match its fingerprint.` };
+        bySeq.set(seq, e.entry_hash);
+        prev = e.entry_hash; expected = seq + 1;
+      }
+      return { ok: true, head: expected - 1, headHash: prev, bySeq, tenant: sorted[0]?.tenant_id };
+    }
+
+    async function verifySignature(cp, jwks) {
+      const sig = cp.signature || {};
+      if (sig.alg === 'none' || !sig.alg) return { state: 'unsigned' };
+      if (sig.alg === 'HS256') return { state: 'server-only' };
+      if (sig.alg !== 'EdDSA') return { state: 'invalid' };
+      const jwk = (jwks?.keys || []).find(k => k.kid === sig.kid);
+      if (!jwk) return { state: 'unknown_key' };
+      try {
+        const key = await crypto.subtle.importKey('jwk', { kty: 'OKP', crv: 'Ed25519', x: jwk.x }, { name: 'Ed25519' }, false, ['verify']);
+        const claims = { tenant_id: String(cp.tenant_id), seq: Number(cp.seq), entry_hash: String(cp.entry_hash), issued_at: String(cp.issued_at) };
+        const msg = enc.encode('agentops-audit-checkpoint-v1\n' + canonical(claims));
+        return { state: (await crypto.subtle.verify({ name: 'Ed25519' }, key, b64url(sig.sig), msg)) ? 'valid' : 'invalid' };
+      } catch (err) {
+        return { state: 'unsupported', detail: err.name };
+      }
+    }
+
+    function parse(text, what) {
+      if (!text.trim()) return null;
+      try { return JSON.parse(text); } catch { throw new Error(`The ${what} isn't valid JSON.`); }
+    }
+
+    async function run() {
+      $('out').innerHTML = ''; $('busy').textContent = 'Checking…';
+      try {
+        const log = parse($('log').value, 'audit log');
+        if (!log) throw new Error('Add the exported audit log first.');
+        const entries = Array.isArray(log) ? log : log.entries;
+        if (!Array.isArray(entries)) throw new Error('The file has no "entries" list.');
+        const cp = parse($('cp').value, 'checkpoint') || (Array.isArray(log) ? null : log.checkpoint) || null;
+        const jwks = parse($('jwks').value, 'public keys');
+        const chain = await verifyChain(entries);
+        const lines = [];
+        let cls = 'ok', title = 'Intact';
+        if (!chain.ok) {
+          cls = 'bad'; title = 'Tampered or incomplete'; lines.push(chain.msg);
+        } else {
+          lines.push(`${chain.head} entries, every one linked to the one before and matching its fingerprint.`);
+          if (cp) {
+            const cpSeq = Number(cp.seq);
+            if (cp.tenant_id && chain.tenant && cp.tenant_id !== chain.tenant) {
+              cls = 'bad'; title = 'Wrong checkpoint'; lines.push(`The checkpoint is for tenant ${esc(cp.tenant_id)}, the log for ${esc(chain.tenant)}.`);
+            } else if (cpSeq > chain.head) {
+              cls = 'bad'; title = 'Entries removed'; lines.push(`The checkpoint covers entry ${cpSeq}, but the log ends at ${chain.head}: entries were cut from the end.`);
+            } else if (cpSeq && chain.bySeq.get(cpSeq) !== cp.entry_hash) {
+              cls = 'bad'; title = 'Rewritten'; lines.push(`Entry ${cpSeq} differs from the checkpoint: the chain was rebuilt.`);
+            } else {
+              lines.push(`Matches the checkpoint at entry ${cpSeq} (${esc(cp.issued_at)}).`);
+              const s = await verifySignature(cp, jwks);
+              const say = {
+                valid: 'Checkpoint signature is valid (Ed25519).',
+                invalid: 'Checkpoint signature is NOT valid: the checkpoint was altered or signed by another key.',
+                unknown_key: 'The checkpoint was signed with a key that is not in the public keys above.',
+                unsigned: 'The checkpoint is not signed (the server had no signing key).',
+                'server-only': 'The checkpoint uses a shared-secret signature that only the server can check.',
+                unsupported: 'This browser can\'t check Ed25519 signatures. Use a current Chrome, Edge, Firefox or Safari, or scripts/verify_audit_chain.py.',
+              }[s.state];
+              lines.push(say);
+              if (s.state === 'invalid') { cls = 'bad'; title = 'Checkpoint signature invalid'; }
+              else if (s.state !== 'valid' && cls === 'ok') { cls = 'warn'; title = 'Intact, signature not confirmed'; }
+            }
+          } else {
+            cls = 'warn'; title = 'Intact, no checkpoint';
+            lines.push('Without a checkpoint, entries cut from the end can\'t be detected. Save one now and use it next time.');
+          }
+        }
+        $('out').innerHTML = `<div class="result ${cls}"><b>${esc(title)}</b><ul class="steps">${lines.map(l => `<li>${l}</li>`).join('')}</ul></div>`;
+      } catch (err) {
+        $('out').innerHTML = `<div class="result bad"><b>Couldn't check</b>${esc(err.message)}</div>`;
+      } finally { $('busy').textContent = ''; }
+    }
+
+    function load(file) { file.text().then(t => { $('log').value = t; }); }
+    $('drop').addEventListener('click', () => $('file').click());
+    $('file').addEventListener('change', e => e.target.files[0] && load(e.target.files[0]));
+    $('drop').addEventListener('dragover', e => { e.preventDefault(); $('drop').classList.add('over'); });
+    $('drop').addEventListener('dragleave', () => $('drop').classList.remove('over'));
+    $('drop').addEventListener('drop', e => { e.preventDefault(); $('drop').classList.remove('over'); if (e.dataTransfer.files[0]) load(e.dataTransfer.files[0]); });
+    $('go').addEventListener('click', run);
+    fetch('/.well-known/jwks.json').then(r => r.ok ? r.json() : null).then(j => { if (j && !$('jwks').value) $('jwks').value = JSON.stringify(j); }).catch(() => {});
+  }
+  </script>
+</body>
+</html>

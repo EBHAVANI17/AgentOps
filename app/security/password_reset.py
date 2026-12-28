@@ -20,9 +20,18 @@ def _token_hash(raw: str) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
+# Per hour. Over the limit, the reply is the same generic text and no token is made.
+MAX_PER_USER = 5
+MAX_PER_IP = 20
+
+
 def return_token_in_response() -> bool:
-    """Self-host/dev: return the reset token in the API body (no mailer yet)."""
-    return os.getenv("AGENTOPS_PASSWORD_RESET_RETURN_TOKEN", "on").strip().lower() in {
+    """Local development only: return the reset token in the API body.
+
+    Off by default. When on, anyone who knows a username can reset that account's password,
+    so it must never be on in a deployment people can reach.
+    """
+    return os.getenv("AGENTOPS_PASSWORD_RESET_RETURN_TOKEN", "off").strip().lower() in {
         "1",
         "true",
         "yes",
@@ -30,10 +39,13 @@ def return_token_in_response() -> bool:
     }
 
 
-def request_reset(username: str, *, ttl_minutes: int = DEFAULT_TTL_MINUTES) -> dict[str, Any]:
+def request_reset(
+    username: str, *, ttl_minutes: int = DEFAULT_TTL_MINUTES, client_ip: str = "unknown"
+) -> dict[str, Any]:
     """
     Always returns a generic ok payload. If the user exists in Postgres, a token
     is created. Token is included only when AGENTOPS_PASSWORD_RESET_RETURN_TOKEN is on.
+    At most MAX_PER_USER requests per username and MAX_PER_IP per IP an hour make a token.
     """
     import sqlalchemy as sa
 
@@ -45,7 +57,20 @@ def request_reset(username: str, *, ttl_minutes: int = DEFAULT_TTL_MINUTES) -> d
     if not user:
         return generic
 
-    op = lookup_operator(user)
+    from app import shared_state
+
+    # Count before the lookup, so the limit says nothing about which usernames exist.
+    ip_ok, _ = shared_state.throttle(f"pwreset-ip:{client_ip}", MAX_PER_IP, 3600)
+    user_ok, _ = shared_state.throttle(f"pwreset-user:{user}", MAX_PER_USER, 3600)
+    if not (ip_ok and user_ok):
+        logger.warning("password reset throttled")
+        return generic
+
+    try:
+        op = lookup_operator(user)
+    except Exception as exc:  # noqa: BLE001 — no database: same reply, nothing to reset
+        logger.warning("password reset lookup failed: %s", type(exc).__name__)
+        return generic
     if op is None:
         return generic
 
@@ -97,10 +122,10 @@ def request_reset(username: str, *, ttl_minutes: int = DEFAULT_TTL_MINUTES) -> d
             notify_to,
             "AgentOps password reset",
             (
-                f"A password reset was requested for console user '{op.username}'.\n\n"
-                f"Token: {raw}\n"
-                f"Confirm via POST {base}/api/v1/console/password-reset/confirm\n"
-                f"Expires: {expires.isoformat()}\n"
+                f"A password reset was requested for AgentOps console user '{op.username}'.\n\n"
+                f"Set a new password here (the link works once, until {expires.isoformat()}):\n"
+                f"{base}/login?reset={raw}\n\n"
+                f"If you didn't ask for this, ignore this email; the password stays the same.\n"
             ),
         )
 

@@ -41,7 +41,7 @@ import os
 import time
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Literal, Optional
+from typing import Annotated, Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field, field_validator
@@ -64,10 +64,12 @@ from app.guard.arg_rules import (
     evaluate,
     normalize_args,
 )
-from app.guard import dlp, grants, injection, pii, runs
+from app.evals import grounding
+from app.guard import dlp, grants, injection, pii, redteam, runs
 from app.guard.policy_store import get_tenant_policy, upsert_tenant_policy
 from app.guard.store import ALLOW, DENY, EXPIRED, PENDING, STORE, Decision, age_seconds
 from app.integrations import slack
+from app.notify import approvals as approval_notify
 from app.observability.scrubber import SensitiveDataScrubber
 from app.observability.telemetry import TELEMETRY
 from app.security.operator_auth import current_operator_session, current_tenant_id
@@ -175,11 +177,21 @@ class GuardCheckRequest(BaseModel):
         return normalize_args(value)
 
 
+class LlmUsage(BaseModel):
+    """What the LLM calls behind this action used. All optional."""
+
+    model: str = Field(default="", max_length=100, pattern=r"^[A-Za-z0-9._:/@\-]*$")
+    input_tokens: Optional[int] = Field(default=None, ge=0, le=1_000_000_000)
+    output_tokens: Optional[int] = Field(default=None, ge=0, le=1_000_000_000)
+    cost_usd: Optional[float] = Field(default=None, ge=0, le=1_000_000)
+
+
 class GuardResultRequest(BaseModel):
     status: Literal["succeeded", "failed"]
     output: str = Field(default="", max_length=20_000)
     error: str = Field(default="", max_length=20_000)
     duration_ms: Optional[float] = Field(default=None, ge=0, le=86_400_000)
+    usage: Optional[LlmUsage] = None
 
 
 class GuardBlockedRequest(BaseModel):
@@ -239,6 +251,7 @@ def _on_run(resp: live_ops.LiveRunResponse) -> None:
         if decision.status != PENDING:
             TELEMETRY.record_resolution(decision)
             slack.notify_resolved(decision)
+            approval_notify.notify_resolved(decision)
 
 
 live_ops.add_run_listener(_on_run)
@@ -262,6 +275,7 @@ def _refresh(decision: Decision) -> Decision:
         STORE.save(decision)
         TELEMETRY.record_resolution(decision)
         slack.notify_resolved(decision)
+        approval_notify.notify_resolved(decision)
     return decision
 
 
@@ -341,12 +355,11 @@ def check(body: GuardCheckRequest, request: Request, key: ApiKey = Depends(requi
         config_error=policy.arg_rules_error,
     )
     # Prompt injection carried into the action (e.g. from a poisoned email or web page).
-    injection_policy, injection_error = injection.env_policy()
     injection_outcome = injection.check(
-        injection_policy,
+        policy.injection,
         body.action,
         [body.payload, body.resource, *pii.flatten(body.args)],
-        config_error=injection_error,
+        config_error=policy.injection_error,
     )
     # What shadow rules and shadow PII / injection settings would have done. Recorded, never enforced.
     shadow_tags = [
@@ -563,6 +576,7 @@ def check(body: GuardCheckRequest, request: Request, key: ApiKey = Depends(requi
     TELEMETRY.record_check(decision, resp, started_ns=started_ns, headers=request.headers)
     if decision.status == PENDING:
         slack.notify_pending(decision)
+        approval_notify.notify_pending(decision)
     out = decision.public()
     if dlp_outcome.public():
         out["dlp"] = dlp_outcome.public()
@@ -639,6 +653,8 @@ def report_result(
         "duration_ms": body.duration_ms,
         "reported_at": datetime.now(timezone.utc).isoformat(),
     }
+    if body.usage is not None:
+        result["usage"] = body.usage.model_dump(exclude_none=True)
     decision, stored = STORE.set_result_once(decision_id, result, tenant_id=key.tenant_id)
     if not stored:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="A result was already reported.")
@@ -707,6 +723,57 @@ def issue_grant(decision_id: str, body: GrantRequest, key: ApiKey = Depends(requ
         "args_sha256": claims.get("args"),
         "expires_at": datetime.fromtimestamp(claims["exp"], timezone.utc).isoformat(),
     }
+
+
+@router.post("/grounding", summary="Check that an answer is backed by its sources before it goes out")
+def check_grounding(body: grounding.GroundingRequest, key: ApiKey = Depends(require_api_key)) -> dict[str, Any]:
+    """Faithfulness, answer relevancy and context precision/recall for one answer. Nothing is stored."""
+    started_ns = time.time_ns()
+    out = grounding.evaluate(body)
+    TELEMETRY.record_grounding(key.tenant_id, out, started_ns=started_ns)
+    return out
+
+
+_DraftPrefix = Annotated[str, Field(max_length=120)]
+
+
+class ConsoleRedTeam(BaseModel):
+    """Parts of a draft policy to test instead of the saved ones. Omitted parts stay as saved."""
+
+    deny_prefixes: Optional[list[_DraftPrefix]] = Field(default=None, max_length=200)
+    approval_required_prefixes: Optional[list[_DraftPrefix]] = Field(default=None, max_length=200)
+    allowed_regions: Optional[list[str]] = Field(default=None, max_length=50)
+    arg_rules: Optional[list[dict[str, Any]]] = None
+    pii: Optional[dict[str, Any]] = None
+    dlp: Optional[dict[str, Any]] = None
+    injection: Optional[dict[str, Any]] = None
+
+
+@console_router.post("/redteam", summary="Send a fixed set of attacks through this tenant's rules, without acting")
+def console_redteam(request: Request, body: Optional[ConsoleRedTeam] = None) -> dict[str, Any]:
+    """Nothing is saved, recorded or sent, so the read-only demo may use it too."""
+    session = current_operator_session(request)
+    tenant_id = session.tenant_id if session else current_tenant_id(request)
+    draft = body.model_dump(exclude_none=True) if body else {}
+    try:
+        return redteam.run(tenant_id, draft)
+    except (ArgRuleError, pii.PiiPolicyError, dlp.DlpPolicyError, injection.InjectionPolicyError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@console_router.post("/grounding/run", summary="Score a golden set of questions, answers and sources")
+def console_grounding_run(body: grounding.GoldenSet) -> dict[str, Any]:
+    """Uses only what is sent; nothing is read from or stored in any tenant's data."""
+    return grounding.run_set(body)
+
+
+@console_router.post("/grounding/export", summary="A golden set as a Ragas, DeepEval or Promptfoo dataset")
+def console_grounding_export(body: grounding.GoldenSet, format: str = "ragas") -> dict[str, Any]:
+    try:
+        data = grounding.export(body, format)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"format": format, "data": data}
 
 
 grants_router = APIRouter(tags=["Grants"])
@@ -1191,6 +1258,8 @@ def console_get_policy(request: Request) -> dict[str, Any]:
             "pii_kinds": dict(pii.KIND_LABELS),
             "dlp": d.dlp.to_dict(),
             "dlp_error": d.dlp_error,
+            "injection": d.injection.to_dict(),
+            "injection_error": d.injection_error,
         }
     return _policy_out(tenant_id, get_tenant_policy(tenant_id))
 
@@ -1209,6 +1278,8 @@ def _policy_out(tenant_id: str, policy: Any) -> dict[str, Any]:
         "pii_kinds": dict(pii.KIND_LABELS),
         "dlp": policy.dlp.to_dict(),
         "dlp_error": policy.dlp_error,
+        "injection": policy.injection.to_dict(),
+        "injection_error": policy.injection_error,
     }
 
 
@@ -1222,6 +1293,8 @@ class ConsolePolicyUpdate(BaseModel):
     pii: Optional[dict[str, Any]] = None
     # Data-loss policy (app/guard/dlp.py); omit to keep the stored one.
     dlp: Optional[dict[str, Any]] = None
+    # {"mode", "threshold", "allow_actions", "shadow"} (app/guard/injection.py); omit to keep the stored one.
+    injection: Optional[dict[str, Any]] = None
 
 
 class ConsolePiiTest(BaseModel):
@@ -1249,6 +1322,163 @@ class ConsoleArgRuleTest(BaseModel):
         return check_args_size(value) or {}
 
 
+@console_router.get("/policy/packs", summary="Ready-made policies (banking, healthcare, EU AI Act)")
+def console_policy_packs(request: Request) -> dict[str, Any]:
+    from app.guard import policy_packs
+
+    return {"packs": policy_packs.list_packs()}
+
+
+@console_router.get("/setup", summary="Setup checklist (and, for admins, missing production settings)")
+def console_setup(request: Request) -> dict[str, Any]:
+    from app.guard import setup_check
+
+    tenant_id = _console_tenant(request)
+    session = current_operator_session(request)
+    is_admin = session is not None and session.role in (None, "admin")
+    return setup_check.report(request, tenant_id, is_admin=is_admin)
+
+
+@console_router.get("/digest/preview", summary="This week's digest email for the signed-in tenant (admin)")
+def console_digest_preview(request: Request) -> dict[str, Any]:
+    from app.notify import digest
+    from app.notify.email import email_configured
+
+    _, tenant_id = _require_console_admin(request)
+    out = digest.build(tenant_id)
+    out["will_send"] = bool(out["recipients"]) and email_configured()
+    return out
+
+
+@console_router.get("/retention", summary="How long decision history is kept")
+def console_retention(request: Request) -> dict[str, Any]:
+    from app import retention
+
+    _console_tenant(request)
+    return retention.status()
+
+
+@console_router.get("/audit/export", summary="The whole audit chain plus a fresh signed checkpoint, for /verify")
+def console_audit_export(request: Request) -> Any:
+    from fastapi.responses import JSONResponse
+
+    from app.audit import chain
+
+    tenant_id = _console_tenant(request)
+    entries = [e.public() for e in chain.iter_entries(tenant_id)]
+    for e in entries:
+        e.pop("data", None)  # "body" is what the hash covers; "data" is a parsed copy
+    body = {"tenant_id": tenant_id, "entries": entries, "checkpoint": chain.checkpoint(tenant_id)}
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d")
+    return JSONResponse(body, headers={
+        "Content-Disposition": f'attachment; filename="agentops-audit-{tenant_id}-{stamp}.json"',
+        "Cache-Control": "no-store",
+    })
+
+
+@console_router.get("/agents/report", summary="Agent report card: what each agent tried and how often it was stopped")
+def console_agent_report(request: Request, days: int = Query(default=7, ge=1, le=90)) -> dict[str, Any]:
+    from app.guard import insights
+
+    tenant_id = _console_tenant(request)
+    recent = STORE.recent(tenant_id, insights.SCAN_LIMIT)
+    window = insights.in_window(recent, days)
+    return {
+        "tenant_id": tenant_id,
+        "days": days,
+        "decisions": len(window),
+        "capped": len(recent) >= insights.SCAN_LIMIT and len(window) == len(recent),
+        "agents": insights.report_card(window, days),
+    }
+
+
+class ConsoleWhatIf(BaseModel):
+    deny_prefixes: list[str] = Field(default_factory=list, max_length=200)
+    approval_required_prefixes: list[str] = Field(default_factory=list, max_length=200)
+    days: int = Field(default=7, ge=1, le=90)
+
+
+@console_router.post("/policy/what-if", summary="Replay a draft policy's prefix rules over past decisions")
+def console_policy_what_if(body: ConsoleWhatIf, request: Request) -> dict[str, Any]:
+    """Nothing is saved. Shows what the draft would have blocked, held or let through."""
+    from app.guard import insights
+
+    _, tenant_id = _require_console_admin(request)
+    policy = get_tenant_policy(tenant_id)
+    recent = STORE.recent(tenant_id, insights.SCAN_LIMIT)
+    window = insights.in_window(recent, body.days)
+    clean = lambda items: [p.strip() for p in items if p and p.strip()][:200]  # noqa: E731
+    result = insights.what_if(
+        window,
+        current_deny=list(policy.deny_prefixes),
+        current_approval=list(policy.approval_required_prefixes),
+        new_deny=clean(body.deny_prefixes),
+        new_approval=clean(body.approval_required_prefixes),
+    )
+    return {
+        "tenant_id": tenant_id,
+        "days": body.days,
+        "capped": len(recent) >= insights.SCAN_LIMIT and len(window) == len(recent),
+        **result,
+    }
+
+
+@console_router.get("/evidence", summary="Compliance evidence pack for the signed-in tenant (admin)")
+def console_evidence(request: Request, days: int = Query(default=30, ge=1, le=365)) -> dict[str, Any]:
+    """What an auditor asks for, in one place: the policy in force, what was decided, who approved
+    what, and the signed head of the tamper-evident audit log. Payloads are already scrubbed."""
+    from collections import Counter
+    from datetime import datetime, timedelta, timezone
+
+    from app.audit import chain, signing
+    from app.guard.store import _parse_iso
+
+    username, tenant_id = _require_console_admin(request)
+    since = datetime.now(timezone.utc) - timedelta(days=days)
+    decisions = STORE.recent(tenant_id, 500)
+    in_window = [d for d in decisions if (_parse_iso(d.created_at) or since) >= since]
+    capped = len(decisions) >= 500 and len(in_window) == len(decisions)
+    counts = Counter(d.status for d in in_window)
+
+    def row(d: Any) -> dict[str, Any]:
+        p = d.public()
+        return {k: p.get(k) for k in ("decision_id", "created_at", "agent_id", "action", "resource", "status",
+                                      "reason", "blocked_by", "violations", "approvers", "rejected_by",
+                                      "required_quorum", "run_id")}
+
+    # Everything that wasn't a plain allow: blocked, waiting, expired, or decided by people.
+    interventions = [row(d) for d in in_window if d.status != "allow" or d.approvers or d.rejected_by]
+    try:
+        checkpoint = chain.checkpoint(tenant_id)
+        verified = chain.verify(tenant_id)
+        audit = {"checkpoint": checkpoint, "chain_ok": verified.get("ok"), "entries": verified.get("entries"),
+                 "problem": verified.get("problem")}
+    except Exception as exc:  # noqa: BLE001 — the pack still has value without the chain
+        audit = {"checkpoint": None, "chain_ok": None, "error": f"Audit log unavailable: {type(exc).__name__}"}
+    policy = get_tenant_policy(tenant_id)
+    return {
+        "tenant_id": tenant_id,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "generated_by": username,
+        "period_days": days,
+        "period_start": since.isoformat(),
+        "signing_mode": signing.mode(),
+        "policy": _policy_out(tenant_id, policy),
+        "totals": {
+            "decisions": len(in_window),
+            "allowed": counts.get("allow", 0),
+            "blocked": counts.get("deny", 0),
+            "waiting": counts.get("pending", 0),
+            "expired": counts.get("expired", 0),
+            "approved_by_people": sum(1 for d in in_window if d.status == "allow" and d.approvers),
+            "rejected_by_people": sum(1 for d in in_window if d.rejected_by),
+        },
+        "capped_at_500": capped,
+        "interventions": interventions,
+        "audit": audit,
+    }
+
+
 @console_router.put("/policy", summary="Update guard policy for the signed-in tenant")
 def console_put_policy(body: ConsolePolicyUpdate, request: Request) -> dict[str, Any]:
     username, tenant_id = _require_console_admin(request)
@@ -1262,8 +1492,9 @@ def console_put_policy(body: ConsolePolicyUpdate, request: Request) -> dict[str,
             arg_rules=body.arg_rules,
             pii=body.pii,
             dlp_policy=body.dlp,
+            injection_policy=body.injection,
         )
-    except (ArgRuleError, pii.PiiPolicyError, dlp.DlpPolicyError) as exc:
+    except (ArgRuleError, pii.PiiPolicyError, dlp.DlpPolicyError, injection.InjectionPolicyError) as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     return _policy_out(tenant_id, policy)
 
@@ -1275,8 +1506,9 @@ class ConsoleInjectionTest(BaseModel):
 @console_router.post("/policy/injection/test", summary="Score sample text for prompt injection")
 def console_test_injection(body: ConsoleInjectionTest, request: Request) -> dict[str, Any]:
     """Dry run of the prompt-injection detector. Saves and records nothing."""
-    _require_console_admin(request)
-    policy, error = injection.env_policy()
+    _, tenant_id = _require_console_admin(request)
+    saved = get_tenant_policy(tenant_id)
+    policy, error = saved.injection, saved.injection_error
     finding = injection.detect(body.text)
     flagged = finding.flagged(policy.threshold)
     return {

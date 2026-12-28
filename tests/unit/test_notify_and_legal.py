@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
@@ -65,8 +66,9 @@ def test_billing_rule_and_filter(monkeypatch):
 
     alerts.clear_alert_state()
     assert alerts.maybe_alert_status({"status": "degraded", "checks": {}}) is None
+    # A fresh tenant each run: with Postgres the dedupe mark outlives the test for 5 minutes.
     billed = alerts.maybe_alert_billing(
-        "checkout.session.completed", {"tenant_id": "t1", "handled": True}
+        "checkout.session.completed", {"tenant_id": f"t-{uuid4().hex[:8]}", "handled": True}
     )
     assert billed is not None and billed["status"] == "stubbed"
 

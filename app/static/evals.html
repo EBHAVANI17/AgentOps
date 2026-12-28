@@ -28,7 +28,7 @@
     .ex-list { max-height: 420px; overflow: auto; }
     .score { display: grid; grid-template-columns: 70px minmax(0, 1fr); gap: 10px; align-items: center; }
     .score b { font-variant-numeric: tabular-nums; }
-    .score .track { height: 8px; border-radius: 999px; background: var(--sunken); overflow: hidden; }
+    .score .track { height: 8px; border-radius: 999px; background: var(--track); overflow: hidden; }
     .score .track span { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, #38bdf8, #1d7ff3); }
     .review-box { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-width: 190px; }
     .review-box input[type=text] { flex: 1 1 100%; padding: 6px 9px; font-size: 13px; }
@@ -45,12 +45,14 @@
   <aside class="side" aria-label="Console navigation">
     <a class="logo" href="/">
       <svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#2563eb"/><path d="M9 22l7-13 7 13M12 17h8" stroke="#fff" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
-      <span>AgentOps<small>AgentOps Platform console</small></span>
+      <span>AgentOps<small>Governance Control Plane</small></span>
     </a>
     <div class="nav-group">Operate</div>
-    <a class="nav" href="/#overview"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>Overview</a>
+    <a class="nav" href="/#overview"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>Dashboard</a>
     <a class="nav" href="/#approvals"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.5 5.1L2 12v6a2 2 0 002 2h16a2 2 0 002-2v-6l-3.5-6.9A2 2 0 0016.7 4H7.3a2 2 0 00-1.8 1.1z"/></svg>Approvals</a>
+    <a class="nav" href="/#agentruns"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="12" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M8.5 6h3a3 3 0 013 3v.5M8.5 18h3a3 3 0 003-3v-.5"/></svg>Agent runs</a>
     <a class="nav" href="/#agents"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 8V4M9 14h.01M15 14h.01"/></svg>Agents &amp; activity</a>
+    <a class="nav" href="/#settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 01-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 012.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z"/></svg>Settings &amp; Admin</a>
     <div class="nav-group">Explore</div>
     <a class="nav" href="/#playground"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 4 20 12 6 20 6 4"/></svg>Playground</a>
     <a class="nav" href="/#runs"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 109-9 9.7 9.7 0 00-6.7 2.7L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/></svg>Run history</a>
@@ -66,11 +68,11 @@
   <main class="main"><div class="wrap">
     <div id="error-banner" class="banner err hidden" role="alert"></div>
     <div class="top">
-      <div><h1>Eval-Driven Loop</h1><p>Test a guardrail change against every case before it ships. A change only counts if the score rises without breaking a case that used to pass.</p></div>
+      <div class="top-t"><span class="top-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3 8-8"/><path d="M20 12v6a2 2 0 01-2 2H6a2 2 0 01-2-2V6a2 2 0 012-2h9"/></svg></span><div><h1>Eval-Driven Loop</h1><p>Test a guardrail change against every case before it ships. A change only counts if the score rises without breaking a case that used to pass.</p></div></div>
       <div class="actions"><button class="btn" onclick="resetAll()">Reset to seed</button><button class="btn primary" id="run-btn" onclick="runExperiment()">Run experiment</button></div>
     </div>
 
-    <div class="card loop">
+    <div class="card loop float">
       <div class="role" style="--c:#16a34a"><b><i>1</i>Orchestrator</b><p>Writes a pass/fail spec for each case and picks the config to test.</p></div>
       <div class="role" style="--c:#2563eb"><b><i>2</i>Workers</b><p>Run every case through the real pipeline from a clean state, keeping full traces.</p></div>
       <div class="role" style="--c:#7c3aed"><b><i>3</i>Judges</b><p>Code, end-state and optional LLM rubric checks. Pass or fail only, no 1–10 scores.</p></div>

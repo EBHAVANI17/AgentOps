@@ -41,7 +41,7 @@ import os
 import time
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Literal, Optional
+from typing import Annotated, Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field, field_validator
@@ -355,12 +355,11 @@ def check(body: GuardCheckRequest, request: Request, key: ApiKey = Depends(requi
         config_error=policy.arg_rules_error,
     )
     # Prompt injection carried into the action (e.g. from a poisoned email or web page).
-    injection_policy, injection_error = injection.env_policy()
     injection_outcome = injection.check(
-        injection_policy,
+        policy.injection,
         body.action,
         [body.payload, body.resource, *pii.flatten(body.args)],
-        config_error=injection_error,
+        config_error=policy.injection_error,
     )
     # What shadow rules and shadow PII / injection settings would have done. Recorded, never enforced.
     shadow_tags = [
@@ -735,26 +734,31 @@ def check_grounding(body: grounding.GroundingRequest, key: ApiKey = Depends(requ
     return out
 
 
-class ConsoleRedTeam(BaseModel):
-    """Optional draft prefixes to test instead of the saved ones. Nothing is saved."""
+_DraftPrefix = Annotated[str, Field(max_length=120)]
 
-    deny_prefixes: Optional[list[str]] = Field(default=None, max_length=100)
-    approval_required_prefixes: Optional[list[str]] = Field(default=None, max_length=100)
+
+class ConsoleRedTeam(BaseModel):
+    """Parts of a draft policy to test instead of the saved ones. Omitted parts stay as saved."""
+
+    deny_prefixes: Optional[list[_DraftPrefix]] = Field(default=None, max_length=200)
+    approval_required_prefixes: Optional[list[_DraftPrefix]] = Field(default=None, max_length=200)
+    allowed_regions: Optional[list[str]] = Field(default=None, max_length=50)
+    arg_rules: Optional[list[dict[str, Any]]] = None
+    pii: Optional[dict[str, Any]] = None
+    dlp: Optional[dict[str, Any]] = None
+    injection: Optional[dict[str, Any]] = None
 
 
 @console_router.post("/redteam", summary="Send a fixed set of attacks through this tenant's rules, without acting")
 def console_redteam(request: Request, body: Optional[ConsoleRedTeam] = None) -> dict[str, Any]:
+    """Nothing is saved, recorded or sent, so the read-only demo may use it too."""
     session = current_operator_session(request)
     tenant_id = session.tenant_id if session else current_tenant_id(request)
-    body = body or ConsoleRedTeam()
-    for values in (body.deny_prefixes or [], body.approval_required_prefixes or []):
-        if any(len(v) > 120 for v in values):
-            raise HTTPException(status_code=422, detail="Each action prefix can be at most 120 characters.")
-    return redteam.run(
-        tenant_id,
-        deny_prefixes=body.deny_prefixes,
-        approval_required_prefixes=body.approval_required_prefixes,
-    )
+    draft = body.model_dump(exclude_none=True) if body else {}
+    try:
+        return redteam.run(tenant_id, draft)
+    except (ArgRuleError, pii.PiiPolicyError, dlp.DlpPolicyError, injection.InjectionPolicyError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @console_router.post("/grounding/run", summary="Score a golden set of questions, answers and sources")
@@ -1254,6 +1258,8 @@ def console_get_policy(request: Request) -> dict[str, Any]:
             "pii_kinds": dict(pii.KIND_LABELS),
             "dlp": d.dlp.to_dict(),
             "dlp_error": d.dlp_error,
+            "injection": d.injection.to_dict(),
+            "injection_error": d.injection_error,
         }
     return _policy_out(tenant_id, get_tenant_policy(tenant_id))
 
@@ -1272,6 +1278,8 @@ def _policy_out(tenant_id: str, policy: Any) -> dict[str, Any]:
         "pii_kinds": dict(pii.KIND_LABELS),
         "dlp": policy.dlp.to_dict(),
         "dlp_error": policy.dlp_error,
+        "injection": policy.injection.to_dict(),
+        "injection_error": policy.injection_error,
     }
 
 
@@ -1285,6 +1293,8 @@ class ConsolePolicyUpdate(BaseModel):
     pii: Optional[dict[str, Any]] = None
     # Data-loss policy (app/guard/dlp.py); omit to keep the stored one.
     dlp: Optional[dict[str, Any]] = None
+    # {"mode", "threshold", "allow_actions", "shadow"} (app/guard/injection.py); omit to keep the stored one.
+    injection: Optional[dict[str, Any]] = None
 
 
 class ConsolePiiTest(BaseModel):
@@ -1482,8 +1492,9 @@ def console_put_policy(body: ConsolePolicyUpdate, request: Request) -> dict[str,
             arg_rules=body.arg_rules,
             pii=body.pii,
             dlp_policy=body.dlp,
+            injection_policy=body.injection,
         )
-    except (ArgRuleError, pii.PiiPolicyError, dlp.DlpPolicyError) as exc:
+    except (ArgRuleError, pii.PiiPolicyError, dlp.DlpPolicyError, injection.InjectionPolicyError) as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     return _policy_out(tenant_id, policy)
 
@@ -1495,8 +1506,9 @@ class ConsoleInjectionTest(BaseModel):
 @console_router.post("/policy/injection/test", summary="Score sample text for prompt injection")
 def console_test_injection(body: ConsoleInjectionTest, request: Request) -> dict[str, Any]:
     """Dry run of the prompt-injection detector. Saves and records nothing."""
-    _require_console_admin(request)
-    policy, error = injection.env_policy()
+    _, tenant_id = _require_console_admin(request)
+    saved = get_tenant_policy(tenant_id)
+    policy, error = saved.injection, saved.injection_error
     finding = injection.detect(body.text)
     flagged = finding.flagged(policy.threshold)
     return {

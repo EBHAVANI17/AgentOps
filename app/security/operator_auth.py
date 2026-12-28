@@ -396,7 +396,8 @@ def require_operator(request: Request) -> Optional[str]:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Sign in to the AgentOps console.")
     if session.source == "demo" and request.method not in {"GET", "HEAD", "OPTIONS"}:
         # Only the playground is open to demo visitors; its runs are forced into the demo tenant.
-        if request.url.path != "/api/v1/live/run":
+        # Neither changes the tenant: a sandboxed sample run, and a rules test that records nothing.
+        if request.url.path not in ("/api/v1/live/run", "/api/v1/guard/console/redteam"):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="This is the read-only demo. Create an account to approve, reject or change settings.",

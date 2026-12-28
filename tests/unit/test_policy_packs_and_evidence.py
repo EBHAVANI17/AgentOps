@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import shared_state
-from app.guard import dlp, pii, policy_packs
+from app.guard import dlp, injection, pii, policy_packs
 from app.guard.arg_rules import parse_rules
 from app.security import operator_auth
 
@@ -21,6 +21,7 @@ def test_every_pack_passes_the_real_validators(pack):
     parse_rules(pol["arg_rules"])
     pii.parse_policy(pol["pii"])
     dlp.parse_policy(pol["dlp"])
+    injection.parse_policy(pol["injection"])
     assert pack["name"] and pack["summary"] and pack["helps_with"]
 
 

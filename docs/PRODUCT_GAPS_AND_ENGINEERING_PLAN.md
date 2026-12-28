@@ -150,7 +150,8 @@ scored in the console and exported for Ragas, DeepEval and Promptfoo. Traces tag
 and Arize Phoenix (OpenInference span kinds, session ids, input/output summaries, never payloads),
 and LLM token usage and cost reported with results, shown per agent on the report card and digest.
 An optional Amazon Bedrock judge (off by default). A red-team test in Settings: 27 attacks through
-the tenant's own rules, with no side effects, one-click prefix fixes and a draft re-test.
+the tenant's own rules, with no side effects, one-click fixes and a re-test of the unsaved form.
+Prompt-injection handling is a per-tenant setting (migration e2e5025).
 
 ---
 

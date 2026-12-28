@@ -82,6 +82,13 @@ def test_demo_cannot_change_anything(client, method, path, body):
     assert "read-only demo" in r.json()["detail"]
 
 
+def test_demo_may_run_the_red_team_test(client):
+    assert _demo(client).status_code == 200
+    r = client.post("/api/v1/guard/console/redteam", json={}, headers=ORIGIN)
+    assert r.status_code == 200 and r.json()["tenant_id"] == demo.tenant()
+    assert client.post("/api/v1/guard/console/redteam", json={}, headers={"Origin": "https://evil.example"}).status_code == 403
+
+
 def test_demo_cannot_read_other_tenants(client):
     _demo(client)
     assert client.get("/api/v1/guard/console/runs?tenant_id=acme").status_code == 404

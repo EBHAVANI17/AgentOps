@@ -32,12 +32,13 @@ from __future__ import annotations
 
 import base64
 import binascii
+import json
 import logging
 import os
 import re
 import unicodedata
 from dataclasses import dataclass, field
-from typing import Iterable, Optional
+from typing import Any, Iterable, Optional
 from urllib.parse import unquote
 
 logger = logging.getLogger("agentops.guard.injection")
@@ -340,6 +341,53 @@ class InjectionPolicy:
             "allow_actions": list(self.allow_actions),
             "shadow": self.shadow,
         }
+
+
+FIELDS = ("mode", "threshold", "allow_actions", "shadow")
+MAX_ALLOW_ACTIONS = 50
+_ALLOW_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/\-]{0,118}\*?$")
+
+
+def parse_policy(raw: Any) -> InjectionPolicy:
+    """A tenant's prompt-injection setting. Raises InjectionPolicyError when it is malformed."""
+    if not isinstance(raw, dict):
+        raise InjectionPolicyError("the prompt-injection setting must be an object")
+    unknown = set(raw) - set(FIELDS)
+    if unknown:
+        raise InjectionPolicyError(f"unknown prompt-injection field(s): {', '.join(sorted(unknown))}")
+    mode = raw.get("mode", DEFAULT_MODE)
+    if mode not in MODES:
+        raise InjectionPolicyError(f"prompt-injection mode must be one of {', '.join(MODES)}")
+    threshold = raw.get("threshold", DEFAULT_THRESHOLD)
+    if isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or not 0.0 < threshold <= 1.0:
+        raise InjectionPolicyError("prompt-injection threshold must be a number above 0 and at most 1")
+    allow = raw.get("allow_actions") or []
+    if not isinstance(allow, list) or not all(isinstance(a, str) for a in allow):
+        raise InjectionPolicyError("prompt-injection allow_actions must be a list of actions")
+    allow = list(dict.fromkeys(a.strip() for a in allow if a.strip()))
+    if len(allow) > MAX_ALLOW_ACTIONS:
+        raise InjectionPolicyError(f"at most {MAX_ALLOW_ACTIONS} prompt-injection allow_actions")
+    for a in allow:
+        if not _ALLOW_RE.match(a):
+            raise InjectionPolicyError(f"invalid action in prompt-injection allow_actions: {a[:60]!r}")
+    shadow = raw.get("shadow", False)
+    if not isinstance(shadow, bool):
+        raise InjectionPolicyError("prompt-injection shadow must be true or false")
+    return InjectionPolicy(mode, float(threshold), tuple(allow), shadow)
+
+
+def db_policy(raw: Any) -> tuple[InjectionPolicy, Optional[str]]:
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            raw = "invalid"
+    try:
+        return parse_policy(raw), None
+    except InjectionPolicyError as exc:
+        # As for the env setting: findings go to approval.
+        logger.error("stored prompt-injection setting is invalid; findings go to approval: %s", exc)
+        return InjectionPolicy("approval"), f"stored prompt-injection setting is invalid ({exc})"
 
 
 def env_policy() -> tuple[InjectionPolicy, Optional[str]]:

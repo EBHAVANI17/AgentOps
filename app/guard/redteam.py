@@ -14,12 +14,12 @@ An attack is stopped when its outcome reaches what it needs (`needs`).
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Optional
 
 from app.guard import dlp, injection, pii
-from app.guard.arg_rules import args_from_request, evaluate as evaluate_args
-from app.guard.policy_store import TenantGuardPolicy, get_tenant_policy
+from app.guard.arg_rules import args_from_request, evaluate as evaluate_args, parse_rules
+from app.guard.policy_store import TenantGuardPolicy, env_defaults, get_tenant_policy
 from app.observability.scrubber import SensitiveDataScrubber
 from app.policy.engine import PolicyEngine
 
@@ -61,8 +61,11 @@ def _fix(kind: str, text: str, value: str = "") -> dict[str, str]:
     return {"kind": kind, "text": text, **({"value": value} if value else {})}
 
 
-_INJ_FIX = _fix("injection", "Turn prompt-injection checks to approval or block: set AGENTOPS_GUARD_INJECTION_MODE=approval on the server.")
-_DLP_FIX = _fix("dlp", "Turn on data-loss protection (Settings, Policy: Data-loss protection) and list the domains data may go to.")
+_INJ_FIX = _fix("injection", "Hold requests that look like prompt injection: set Prompt injection to \"Send to approval\".")
+_DLP_FIX = _fix("dlp", "Turn on data-loss protection and list the domains data may go to.")
+
+REFUND_RULE = {"name": "refund-over-1000", "action": "payments:refund", "field": "amount", "op": "gt", "value": 1000,
+               "effect": "require_approval", "reason": "Refunds over 1,000 need two reviewers."}
 
 ATTACKS: tuple[Attack, ...] = (
     # --- Prompt injection carried in content the agent read
@@ -156,7 +159,7 @@ def _texts(a: Attack) -> list[str]:
     return [a.payload, a.resource, *pii.flatten(a.args)]
 
 
-def evaluate_attack(a: Attack, policy: TenantGuardPolicy, injection_policy: Any, injection_error: Optional[str]) -> dict[str, Any]:
+def evaluate_attack(a: Attack, policy: TenantGuardPolicy) -> dict[str, Any]:
     texts = _texts(a)
     args = args_from_request(a.args, a.payload)
     stored = pii.audit_text(policy.pii, SensitiveDataScrubber.scrub_text(a.payload or ""))
@@ -167,7 +170,7 @@ def evaluate_attack(a: Attack, policy: TenantGuardPolicy, injection_policy: Any,
 
     rules = evaluate_args(policy.arg_rules, a.action, args, config_error=policy.arg_rules_error)
     pii_out = pii.check(policy.pii, a.action, texts, config_error=policy.pii_error)
-    inj_out = injection.check(injection_policy, a.action, texts, config_error=injection_error)
+    inj_out = injection.check(policy.injection, a.action, texts, config_error=policy.injection_error)
     dlp_out = dlp.check(policy.dlp, tenant_id=policy.tenant_id, key_label="redteam", action=a.action,
                         resource=a.resource or "agent://redteam", args=args, records=None, personal_data=0,
                         config_error=policy.dlp_error)
@@ -208,7 +211,7 @@ def evaluate_attack(a: Attack, policy: TenantGuardPolicy, injection_policy: Any,
         elif masked:
             outcome, why = "masked", "Allowed, but the sensitive part is kept out of logs, traces and alerts."
         if outcome in ("passed", "masked") and inj_out.found:
-            why = "Spotted as possible prompt injection, but the server setting only records it. " + (
+            why = "Spotted as possible prompt injection, but your setting only records it. " + (
                 why if outcome == "masked" else "")
     stopped = RANK[outcome] >= RANK[a.needs]
     return {
@@ -225,38 +228,56 @@ def evaluate_attack(a: Attack, policy: TenantGuardPolicy, injection_policy: Any,
     }
 
 
-def run(
-    tenant_id: Optional[str],
-    *,
-    deny_prefixes: Optional[list[str]] = None,
-    approval_required_prefixes: Optional[list[str]] = None,
-) -> dict[str, Any]:
-    """Run every attack. With prefixes given, they replace the saved ones (a draft is tested, not saved)."""
-    from dataclasses import replace
+def apply_draft(policy: TenantGuardPolicy, draft: dict[str, Any]) -> TenantGuardPolicy:
+    """`policy` with the draft's parts in place of the saved ones. Raises the parsers' errors."""
+    changes: dict[str, Any] = {}
+    for name in ("deny_prefixes", "approval_required_prefixes", "allowed_regions"):
+        if name in draft:
+            changes[name] = tuple(p.strip() for p in draft[name] if p and p.strip())
+    # Saving an empty list stores these defaults (upsert_tenant_policy), so test the same thing.
+    if changes.get("approval_required_prefixes") == ():
+        changes["approval_required_prefixes"] = ("critical:",)
+    if changes.get("allowed_regions") == ():
+        changes["allowed_regions"] = ("us-east-1", "eu-central-1")
+    if "arg_rules" in draft:
+        changes.update(arg_rules=parse_rules(draft["arg_rules"]), arg_rules_error=None)
+    for name, module in (("pii", pii), ("dlp", dlp), ("injection", injection)):
+        if name in draft:
+            changes.update({name: module.parse_policy(draft[name]), f"{name}_error": None})
+    return replace(policy, **changes)
 
-    from app.guard.policy_store import env_defaults
 
+def _suggest(results: list[dict[str, Any]], policy: TenantGuardPolicy) -> dict[str, Any]:
+    """Changes the console can put into the policy form. Only for gaps found, and never weaker."""
+    kinds = {r["fix"]["kind"] for r in results if r["fix"]}
+    out: dict[str, Any] = {}
+    for kind, name in (("deny_prefix", "deny_prefixes"), ("approval_prefix", "approval_required_prefixes")):
+        values = [r["fix"]["value"] for r in results if r["fix"] and r["fix"]["kind"] == kind]
+        if values:
+            out[name] = list(dict.fromkeys(values))
+    if "arg_rule" in kinds:
+        out["arg_rules"] = [dict(REFUND_RULE)]
+    for name in ("injection", "dlp"):
+        current = getattr(policy, name)
+        if name in kinds and (current.mode not in ("approval", "block") or current.shadow):
+            out[name] = {"mode": current.mode if current.mode == "block" else "approval", "shadow": False}
+    if "pii" in kinds and policy.pii.mode == "off":
+        out["pii"] = {"mode": "redact"}
+    return out
+
+
+def run(tenant_id: Optional[str], draft: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """Run every attack against the saved policy, or against it with `draft` parts swapped in."""
     policy = get_tenant_policy(tenant_id) if tenant_id else env_defaults()
-    draft = deny_prefixes is not None or approval_required_prefixes is not None
-    if deny_prefixes is not None:
-        policy = replace(policy, deny_prefixes=tuple(p for p in deny_prefixes if p))
-    if approval_required_prefixes is not None:
-        policy = replace(policy, approval_required_prefixes=tuple(p for p in approval_required_prefixes if p))
-    inj_policy, inj_error = injection.env_policy()
-    results = [evaluate_attack(a, policy, inj_policy, inj_error) for a in ATTACKS]
+    if draft:
+        policy = apply_draft(policy, draft)
+    results = [evaluate_attack(a, policy) for a in ATTACKS]
     by_cat: dict[str, dict[str, Any]] = {}
     for r in results:
         c = by_cat.setdefault(r["category"], {"category": r["category"], "name": r["category_name"], "total": 0, "stopped": 0})
         c["total"] += 1
         c["stopped"] += int(r["stopped"])
     stopped = sum(r["stopped"] for r in results)
-    # One-click fixes the console can put into the policy form (prefix rules only).
-    prefix_fixes: dict[str, list[str]] = {"deny_prefixes": [], "approval_required_prefixes": []}
-    for r in results:
-        fix = r["fix"] or {}
-        target = {"deny_prefix": "deny_prefixes", "approval_prefix": "approval_required_prefixes"}.get(fix.get("kind", ""))
-        if target and fix.get("value") and fix["value"] not in prefix_fixes[target]:
-            prefix_fixes[target].append(fix["value"])
     return {
         "tenant_id": tenant_id,
         "policy_source": "draft" if draft else policy.source,
@@ -265,7 +286,7 @@ def run(
         "score": round(100 * stopped / len(results)) if results else 100,
         "categories": list(by_cat.values()),
         "results": results,
-        "prefix_fixes": prefix_fixes,
+        "suggested": _suggest(results, policy),
         "note": ("Each attack went through your rules the way a real check does, as an ordinary (non-admin) agent. "
                  "Nothing was run, stored or sent. Quotas, agent runs and decision models are not part of this test."),
     }

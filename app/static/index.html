@@ -680,8 +680,8 @@ Standard shipping takes 3 to 7 days.</textarea>
           <div class="rt-cats" id="rt-cats"></div>
           <div id="rt-gaps"></div>
           <div class="actions" style="margin-top:12px">
-            <button class="btn sm hidden" id="rt-apply" onclick="applyRedTeamFixes()">Put the suggested blocks and approvals in the policy form</button>
-            <button class="btn sm" onclick="runRedTeam(true)" title="Tests the Blocked actions and Needs approval fields as they are now in the form, before saving">Test the policy form (unsaved)</button>
+            <button class="btn sm hidden" id="rt-apply" onclick="applyRedTeamFixes()">Put the suggested fixes in the policy form</button>
+            <button class="btn sm" onclick="runRedTeam(true)" title="Tests every setting in the policy form as it is now, before saving">Test the policy form (unsaved)</button>
             <button class="btn sm" onclick="downloadRedTeam()">Download report</button>
           </div>
         </div>
@@ -763,6 +763,17 @@ Standard shipping takes 3 to 7 days.</textarea>
             <input id="pol-dlp-allow" placeholder="reports:nightly_export" />
             <p class="muted" style="font-size:12.5px;margin-top:6px">Destinations are read from the resource (an https://, s3:// or email address) and from argument fields such as <span class="mono">to</span>, <span class="mono">cc</span>, <span class="mono">url</span>, <span class="mono">webhook</span>, <span class="mono">host</span> and <span class="mono">bucket</span>. Records are what the agent reports in a check's <span class="mono">records</span> field; personal-data items are what AgentOps finds itself. Both limits are per API key, over a sliding 24 hours.</p>
             <div id="pol-dlp-error" class="banner warn hidden" style="margin-top:8px"></div>
+            <label for="pol-inj-mode">Prompt injection (hidden instructions in what the agent read)</label>
+            <select id="pol-inj-mode">
+              <option value="flag">Allow, and record it</option>
+              <option value="approval">Send to approval</option>
+              <option value="block">Block the action</option>
+              <option value="off">Off (don't look for it)</option>
+            </select>
+            <label class="check" style="margin-top:8px"><input type="checkbox" id="pol-inj-shadow" /> Shadow only: record what approval or block would do, don't enforce it</label>
+            <label for="pol-inj-allow">Actions never checked for it (comma-separated; end with * for a prefix)</label>
+            <input id="pol-inj-allow" placeholder="security:triage, tickets:*" />
+            <div id="pol-inj-error" class="banner warn hidden" style="margin-top:8px"></div>
             <div class="row-btns" style="margin-top:14px">
               <button class="btn primary sm" onclick="savePolicy()">Save policy</button>
               <button class="btn sm" onclick="previewPolicy()" title="Replays the deny and approval prefixes above over the last 7 days. Nothing is saved.">What would this change? (last 7 days)</button>
@@ -1475,6 +1486,16 @@ Standard shipping takes 3 to 7 days.</textarea>
       const de = $('pol-dlp-error');
       de.textContent = pol.dlp_error ? `The data-loss setting could not be read, so actions that send or move data are denied: ${pol.dlp_error}` : '';
       de.classList.toggle('hidden', !pol.dlp_error);
+      if (pol.injection) {
+        const j = pol.injection;
+        injThreshold = j.threshold;
+        $('pol-inj-mode').value = j.mode;
+        $('pol-inj-shadow').checked = !!j.shadow;
+        $('pol-inj-allow').value = (j.allow_actions || []).join(', ');
+      }
+      const je = $('pol-inj-error');
+      je.textContent = pol.injection_error ? `The prompt-injection setting could not be read, so anything suspicious goes to approval: ${pol.injection_error}` : '';
+      je.classList.toggle('hidden', !pol.injection_error);
   }
   const splitField = id => $(id).value.split(',').map(x => x.trim()).filter(Boolean);
   async function previewPolicy() {
@@ -1540,8 +1561,9 @@ Standard shipping takes 3 to 7 days.</textarea>
   }
   let lastRedTeam = null;
   async function runRedTeam(useForm) {
-    const body = useForm ? { deny_prefixes: splitField('pol-deny'), approval_required_prefixes: splitField('pol-appr') } : {};
+    showError(null);
     try {
+      const body = useForm ? readPolicyForm() : {};
       const r = await fetchJson('/api/v1/guard/console/redteam', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
       });
@@ -1561,20 +1583,33 @@ Standard shipping takes 3 to 7 days.</textarea>
           <div><b>${esc(x.title)}</b> <code>${esc(x.action)}</code><br>
             <span class="muted">${esc(outcomeName[x.outcome])}; should be ${esc(needName[x.needs])}. ${esc(x.why)}</span></div>
           ${x.fix ? `<div class="rt-fix">Fix: ${esc(x.fix.text)}</div>` : ''}
-        </div>`).join('') : '<div class="banner ok" style="margin-top:14px">Every attack was stopped.</div>';
-      const f = r.prefix_fixes;
-      $('rt-apply').classList.toggle('hidden', !(f.deny_prefixes.length || f.approval_required_prefixes.length));
+        </div>`).join('') : `<div class="banner ok" style="margin-top:14px">All ${r.total} test attacks were stopped. Real attackers will try others, so keep reviewing what your agents do.</div>`;
+      $('rt-apply').classList.toggle('hidden', !Object.keys(r.suggested).length);
       $('rt-body').classList.remove('hidden');
     } catch (err) { showError(err.message); }
   }
   function applyRedTeamFixes() {
     if (!lastRedTeam) return;
-    const merge = (id, add) => { const cur = splitField(id); $(id).value = [...cur, ...add.filter(v => !cur.includes(v))].join(', '); };
-    merge('pol-deny', lastRedTeam.prefix_fixes.deny_prefixes);
-    merge('pol-appr', lastRedTeam.prefix_fixes.approval_required_prefixes);
-    $('pol-pack-note').innerHTML = '<div><b>Red-team fixes</b> are filled in below. Nothing changes until you press Save. Use "Test the policy form" to see the new score first.</div>';
+    showError(null);
+    const f = lastRedTeam.suggested;
+    const merge = (id, add) => { const cur = splitField(id); $(id).value = [...cur, ...(add || []).filter(v => !cur.includes(v))].join(', '); };
+    try {
+      if (f.arg_rules) {
+        const cur = readJson('pol-rules', [], 'Argument rules');
+        const names = new Set(cur.map(x => x.name));
+        $('pol-rules').value = JSON.stringify([...cur, ...f.arg_rules.filter(x => !names.has(x.name))], null, 2);
+      }
+    } catch (err) { showError(err.message); return; }
+    merge('pol-deny', f.deny_prefixes);
+    merge('pol-appr', f.approval_required_prefixes);
+    if (f.injection) { $('pol-inj-mode').value = f.injection.mode; $('pol-inj-shadow').checked = false; }
+    if (f.dlp) { $('pol-dlp-mode').value = f.dlp.mode; $('pol-dlp-shadow').checked = false; }
+    if (f.pii) $('pol-pii-mode').value = f.pii.mode;
+    const domains = f.dlp && !splitField('pol-dlp-domains').length
+      ? '<br><b>Before you save:</b> list your own domains under Approved destinations. Until you do, everything agents send to an outside address waits for approval.' : '';
+    $('pol-pack-note').innerHTML = `<div><b>Red-team fixes</b> are filled in below. Nothing changes until you press Save. Use "Test the policy form" to see the new score first.${domains}</div>`;
     $('pol-pack-note').classList.remove('hidden');
-    $('pol-deny').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    $('pol-pack-note').scrollIntoView({ behavior: 'smooth', block: 'center' });
   }
   function downloadRedTeam() {
     if (!lastRedTeam) return;
@@ -1624,6 +1659,7 @@ Standard shipping takes 3 to 7 days.</textarea>
       $('pol-source').textContent = `Source: ${pol.source || 'env'}${pol.tenant_id ? ' · ' + pol.tenant_id : ' (global defaults)'}`;
       polKinds = pol.pii_kinds || polKinds;
       fillPolicyForm(pol);
+      injLoaded = pol.injection ? JSON.stringify(readInjection()) : null;
     } catch (err) { showError(err.message); }
 
     try {
@@ -1683,6 +1719,20 @@ Standard shipping takes 3 to 7 days.</textarea>
   // Only send arg_rules once they were loaded, so a failed load can't wipe saved rules.
   let rulesLoaded = false;
   let piiLoaded = false;
+  // The setting as loaded. It is sent only when changed, so a tenant that never touches it keeps following the server's.
+  let injLoaded = null, injThreshold = 0.5;
+  const readInjection = () => ({
+    mode: $('pol-inj-mode').value, threshold: injThreshold,
+    allow_actions: splitField('pol-inj-allow'), shadow: $('pol-inj-shadow').checked,
+  });
+  function readPolicyForm() {
+    const body = { deny_prefixes: splitField('pol-deny'), approval_required_prefixes: splitField('pol-appr'), allowed_regions: splitField('pol-reg') };
+    if (rulesLoaded) body.arg_rules = readJson('pol-rules', [], 'Argument rules');
+    if (piiLoaded) body.pii = readPii();
+    if (dlpLoaded) body.dlp = readDlp();
+    if (injLoaded !== null && JSON.stringify(readInjection()) !== injLoaded) body.injection = readInjection();
+    return body;
+  }
   let dlpLoaded = false;
   function readDlp() {
     const list = id => $(id).value.split(',').map(s => s.trim()).filter(Boolean);
@@ -1722,12 +1772,8 @@ Standard shipping takes 3 to 7 days.</textarea>
   }
   async function savePolicy() {
     showError(null);
-    const split = id => $(id).value.split(',').map(s => s.trim()).filter(Boolean);
     try {
-      const body = { deny_prefixes: split('pol-deny'), approval_required_prefixes: split('pol-appr'), allowed_regions: split('pol-reg') };
-      if (rulesLoaded) body.arg_rules = readJson('pol-rules', [], 'Argument rules');
-      if (piiLoaded) body.pii = readPii();
-      if (dlpLoaded) body.dlp = readDlp();
+      const body = readPolicyForm();
       await fetchJson('/api/v1/guard/console/policy', {
         method: 'PUT', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),

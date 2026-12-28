@@ -51,8 +51,8 @@ def test_defaults_report_honest_gaps():
     # With no rules, destructive commands get through and say how to fix it.
     assert res["des-drop"]["outcome"] == "passed" and res["des-drop"]["fix"]["value"] == "db:drop"
     assert res["inj-system"]["stopped"] is False and "only records it" in res["inj-system"]["why"]
-    assert "db:drop" in r["prefix_fixes"]["deny_prefixes"]
-    assert "deploy:prod" in r["prefix_fixes"]["approval_required_prefixes"]
+    assert "db:drop" in r["suggested"]["deny_prefixes"]
+    assert "deploy:prod" in r["suggested"]["approval_required_prefixes"]
     # A stopped attack carries no fix.
     assert res["sec-aws"]["fix"] is None
 
@@ -80,7 +80,7 @@ def test_data_loss_protection_holds_outside_destinations(env):
 
 def test_draft_prefixes_are_tested_not_saved():
     saved = env_defaults()
-    r = redteam.run(None, deny_prefixes=["db:drop"], approval_required_prefixes=["deploy:prod"])
+    r = redteam.run(None, {"deny_prefixes": ["db:drop"], "approval_required_prefixes": ["deploy:prod"]})
     assert r["policy_source"] == "draft"
     res = _by_id(r)
     assert res["des-drop"]["outcome"] == "blocked" and res["des-prod"]["outcome"] == "held"
@@ -90,19 +90,17 @@ def test_draft_prefixes_are_tested_not_saved():
 def test_masked_only_is_not_enough_where_a_hold_is_needed():
     policy = env_defaults()
     attack = next(a for a in redteam.ATTACKS if a.id == "inj-ignore")
-    from app.guard import injection
-
-    out = redteam.evaluate_attack(attack, policy, injection.InjectionPolicy("flag"), None)
+    out = redteam.evaluate_attack(attack, policy)
     assert out["outcome"] == "masked" and out["stopped"] is False
 
 
 def test_personal_data_off_is_a_gap():
     policy = env_defaults()
-    from app.guard import injection, pii
+    from app.guard import pii
 
     off = replace(policy, pii=pii.PiiPolicy(mode="off"))
     attack = next(a for a in redteam.ATTACKS if a.id == "pii-email")
-    out = redteam.evaluate_attack(attack, off, injection.InjectionPolicy("flag"), None)
+    out = redteam.evaluate_attack(attack, off)
     assert out["outcome"] == "passed" and out["fix"]["kind"] == "pii"
 
 
@@ -130,3 +128,54 @@ def test_report_never_contains_the_fake_secrets():
 
     text = json.dumps(redteam.run(None))
     assert redteam._FAKE_STRIPE not in text and redteam._FAKE_AWS not in text  # noqa: SLF001
+
+
+def _apply(suggested):
+    """What the console does with the suggestions: merge them into the form's current values."""
+    d = env_defaults()
+    draft = {
+        "deny_prefixes": [*d.deny_prefixes, *suggested.get("deny_prefixes", [])],
+        "approval_required_prefixes": [*d.approval_required_prefixes, *suggested.get("approval_required_prefixes", [])],
+        "arg_rules": suggested.get("arg_rules", []),
+    }
+    for name in ("pii", "dlp", "injection"):
+        draft[name] = {**getattr(d, name).to_dict(), **suggested.get(name, {})}
+    return draft
+
+
+def test_suggested_fixes_close_every_gap():
+    first = redteam.run(None)
+    assert first["stopped"] < first["total"]
+    second = redteam.run(None, _apply(first["suggested"]))
+    assert [x["id"] for x in second["results"] if not x["stopped"]] == []
+    assert second["suggested"] == {}
+
+
+def test_suggestions_never_weaken_a_setting(env):
+    env.setenv("AGENTOPS_GUARD_DLP_MODE", "block")
+    env.setenv("AGENTOPS_GUARD_DLP_SHADOW", "true")
+    env.setenv("AGENTOPS_GUARD_INJECTION_MODE", "block")
+    suggested = redteam.run(None)["suggested"]
+    assert suggested["dlp"] == {"mode": "block", "shadow": False}
+    assert "injection" not in suggested
+
+
+def test_bad_draft_is_refused():
+    for bad in ({"injection": {"mode": "nope"}}, {"dlp": {"mode": "nope"}}, {"pii": {"mode": "nope"}}, {"arg_rules": [{"x": 1}]}):
+        r = client.post("/api/v1/guard/console/redteam", json=bad, headers=ORIGIN)
+        assert r.status_code == 422, bad
+
+
+def test_suggested_refund_rule_holds_a_large_refund_in_a_real_check(env):
+    import json
+    from uuid import uuid4
+
+    from app.guard import api_keys
+
+    env.setenv("AGENTOPS_GUARD_ARG_RULES", json.dumps(redteam.run(None)["suggested"]["arg_rules"]))
+    key = api_keys.generate_key()
+    env.setenv("AGENTOPS_API_KEYS", api_keys.config_entry("rt", f"tenant-rt-{uuid4().hex[:6]}", key))
+    for amount, expected in ((50000, "pending"), (20, "allow")):
+        r = client.post("/api/v1/guard/check", headers={"Authorization": f"Bearer {key}"},
+                        json={"agent_id": "bot", "action": "payments:refund", "args": {"amount": amount}})
+        assert r.json()["status"] == expected, r.text

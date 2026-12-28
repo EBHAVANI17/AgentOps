@@ -122,7 +122,7 @@
     .donut-center b { display: block; font-size: 26px; font-weight: 750; letter-spacing: -.03em; color: var(--ink); line-height: 1; }
     .donut-center span { font-size: 11.5px; font-weight: 600; color: var(--muted); }
 
-    .mix { display: flex; height: 11px; border-radius: 999px; overflow: hidden; background: var(--sunken); margin: 4px 0 14px; }
+    .mix { display: flex; height: 11px; border-radius: 999px; overflow: hidden; background: var(--track); margin: 4px 0 14px; }
     .mix span { display: block; height: 100%; transition: width .35s ease; }
     .legend { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 14px; }
     .legend div {
@@ -147,8 +147,9 @@
       overflow: hidden;
       position: relative;
     }
-    .grad-panel .card-h { border-bottom-color: rgba(255, 255, 255, .18); }
+    .grad-panel .card-h { background: none; border-bottom-color: rgba(255, 255, 255, .18); }
     .grad-panel .card-h h2 { color: #fff; }
+    .grad-panel .card-h h2::before { background: #fff; }
     .grad-panel .card-h p { color: rgba(255, 255, 255, .82); }
     .grad-inner {
       background: #fff;
@@ -160,7 +161,7 @@
     .spark-svg { width: 100%; height: 84px; display: block; overflow: visible; }
     .bars { display: grid; gap: 10px; margin-top: 12px; }
     .bar-row { display: grid; grid-template-columns: 104px minmax(0, 1fr) 36px; gap: 10px; align-items: center; font-size: 13px; }
-    .bar-row .track { height: 9px; background: var(--sunken); border-radius: 999px; overflow: hidden; }
+    .bar-row .track { height: 9px; background: var(--track); border-radius: 999px; overflow: hidden; }
     .bar-row .track span { display: block; height: 100%; background: linear-gradient(90deg, #38bdf8, #1d7ff3); border-radius: 999px; }
     .bar-row b { text-align: right; font-variant-numeric: tabular-nums; color: var(--ink); }
 
@@ -262,7 +263,7 @@
       gap: 14px;
       flex-wrap: wrap;
     }
-    .play-hero h1 { color: #fff; font-size: 24px; }
+    .play-hero h1 { color: #fff; font-size: clamp(25px, 3vw, 32px); }
     .play-hero p { color: rgba(255, 255, 255, .9); font-size: 13.5px; margin-top: 4px; }
     .summary {
       display: grid;
@@ -445,20 +446,9 @@
             <div class="card-h"><div><h2>Recent agent <span class="accent-txt">activity</span></h2><p>From the SDK, framework plug-ins and the MCP gateway.</p></div><button class="btn sm" data-goto="agents">View all</button></div>
             <div class="tbl-wrap" id="ov-activity"></div>
           </div>
-          <div class="card">
-            <div class="card-h"><div><h2>Connect an <span class="accent-txt">agent</span></h2><p>Four steps from API key to governed execution.</p></div></div>
-            <div class="card-b">
-              <div class="flow4">
-                <div class="flow-step"><div class="flow-badge">1</div><b>Create an API key</b><p><code>python scripts/create_api_key.py --label my-agent</code></p></div>
-                <div class="flow-step"><div class="flow-badge">2</div><b>Attach SDK or MCP</b><p>Use <code>@guard.protect</code>, <code>guard_tools()</code>, or <code>agentops-mcp-gateway</code>.</p></div>
-                <div class="flow-step"><div class="flow-badge">3</div><b>Route &amp; scrub</b><p>Every action passes policy, PII scrubbing, and residency checks.</p></div>
-                <div class="flow-step"><div class="flow-badge">4</div><b>Approve &amp; audit</b><p>High-risk calls pause in Approvals with immutable logs.</p></div>
-              </div>
-            </div>
-          </div>
         </div>
 
-        <div class="stack">
+        <div class="stack" style="align-content:start">
           <div class="card">
             <div class="card-h"><div><h2>Decision <span class="accent-txt">mix</span></h2><p id="mix-sub">Last 0 decisions</p></div></div>
             <div class="card-b">
@@ -472,7 +462,7 @@
                         <stop offset="100%" stop-color="#06b6d4"/>
                       </linearGradient>
                     </defs>
-                    <circle cx="60" cy="60" r="46" fill="none" stroke="#e2ecf7" stroke-width="12"/>
+                    <circle cx="60" cy="60" r="46" fill="none" stroke="#d6edfd" stroke-width="12"/>
                     <circle id="donut-arc" cx="60" cy="60" r="46" fill="none" stroke="url(#ringGrad)" stroke-width="12" stroke-linecap="round" stroke-dasharray="289.03" stroke-dashoffset="289.03" style="transition:stroke-dashoffset .5s ease"/>
                   </svg>
                   <div class="donut-center"><b id="donut-pct">0%</b><span>Allowed</span></div>
@@ -504,26 +494,71 @@
               </div>
             </div>
           </div>
+          <div class="card">
+            <div class="card-h"><div><h2>Busiest <span class="accent-txt">agents</span></h2><p>By number of recent decisions.</p></div></div>
+            <div class="card-b"><div class="bars" id="by-agent" style="margin-top:0"></div></div>
+          </div>
         </div>
+      </div>
+      <div style="margin-top:18px">
+          <div class="card">
+            <div class="card-h"><div><h2>Connect an <span class="accent-txt">agent</span></h2><p>Four steps from API key to governed execution.</p></div></div>
+            <div class="card-b">
+              <div class="flow4">
+                <div class="flow-step"><div class="flow-badge">1</div><b>Create an API key</b><p><code>python scripts/create_api_key.py --label my-agent</code></p></div>
+                <div class="flow-step"><div class="flow-badge">2</div><b>Attach SDK or MCP</b><p>Use <code>@guard.protect</code>, <code>guard_tools()</code>, or <code>agentops-mcp-gateway</code>.</p></div>
+                <div class="flow-step"><div class="flow-badge">3</div><b>Route &amp; scrub</b><p>Every action passes policy, PII scrubbing, and residency checks.</p></div>
+                <div class="flow-step"><div class="flow-badge">4</div><b>Approve &amp; audit</b><p>High-risk calls pause in Approvals with immutable logs.</p></div>
+              </div>
+            </div>
+          </div>
       </div>
     </section>
 
     <!-- ============ APPROVALS ============ -->
     <section id="view-approvals" class="view hidden">
       <div class="top">
-        <div><h1>Approvals</h1><p>Agent actions paused for human sign-off. Requests expire after 15 minutes without a decision.</p></div>
+        <div class="top-t"><span class="top-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.5 5.1L2 12v6a2 2 0 002 2h16a2 2 0 002-2v-6l-3.5-6.9A2 2 0 0016.7 4H7.3a2 2 0 00-1.8 1.1z"/></svg></span><div><h1>Approvals</h1><p>Agent actions paused for human sign-off. Requests expire after 15 minutes without a decision.</p></div></div>
         <div class="actions" id="reviewer-box"><label for="reviewer" style="margin:0">Reviewing as</label><input id="reviewer" value="reviewer-alice" style="width:170px" /></div>
       </div>
-      <div class="card" id="inbox-list"></div>
+      <div class="kpis float" id="ap-stats"></div>
+      <div class="grid g-main">
+        <div class="stack" style="align-content:start">
+          <div class="card">
+            <div class="card-h"><div><h2>Waiting for a decision</h2><p>Read what the agent wants to do, then approve or reject it.</p></div></div>
+            <div id="inbox-list"></div>
+          </div>
+          <div class="card">
+            <div class="card-h"><div><h2>Latest decisions</h2><p>What was allowed or blocked most recently.</p></div><button class="btn sm" data-goto="agents">See all</button></div>
+            <div class="tbl-wrap" id="ap-recent"></div>
+          </div>
+        </div>
+        <div class="stack" style="align-content:start">
+          <div class="card">
+            <div class="card-h"><div><h2>How approval works</h2><p>Four simple steps.</p></div></div>
+            <div class="card-b"><ol class="how">
+              <li><i>1</i><div><b>The agent stops</b><span>A risky action is paused before it happens.</span></div></li>
+              <li><i>2</i><div><b>Two people check it</b><span>Two different reviewers must approve.</span></div></li>
+              <li><i>3</i><div><b>One "no" is enough</b><span>A single rejection ends the request.</span></div></li>
+              <li><i>4</i><div><b>No answer means no</b><span>The request expires after 15 minutes.</span></div></li>
+            </ol></div>
+          </div>
+          <div class="card">
+            <div class="card-h"><div><h2>What needs approval</h2><p>From your current policy.</p></div><button class="btn sm" data-goto="settings">Change</button></div>
+            <div class="card-b" id="ap-rules"><p class="muted">Loading…</p></div>
+          </div>
+        </div>
+      </div>
     </section>
 
     <!-- ============ AGENT RUNS ============ -->
     <section id="view-agentruns" class="view hidden">
       <div class="top">
-        <div><h1>Agent runs</h1><p>Whole agent runs: budgets, sub-agents, plans to approve once, and a stop switch.</p></div>
+        <div class="top-t"><span class="top-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="12" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M8.5 6h3a3 3 0 013 3v.5M8.5 18h3a3 3 0 003-3v-.5"/></svg></span><div><h1>Agent runs</h1><p>Whole agent runs: budgets, sub-agents, plans to approve once, and a stop switch.</p></div></div>
         <div class="actions"><span id="ar-tenant-box" class="hidden"><label for="ar-tenant" style="margin:0">Tenant</label><select id="ar-tenant" style="width:190px"></select></span>
           <button class="btn" id="ar-refresh">Refresh</button></div>
       </div>
+      <div class="kpis float" id="ar-stats"></div>
       <div class="stack">
         <div class="card">
           <div class="card-h"><div><h2>Plans waiting for <span class="accent-txt">approval</span></h2><p>Approve once; steps inside the plan then run without asking again. Deny rules still apply.</p></div></div>
@@ -542,7 +577,8 @@
 
     <!-- ============ AGENTS ============ -->
     <section id="view-agents" class="view hidden">
-      <div class="top"><div><h1>Agents &amp; activity</h1><p>Every API key, and every decision made for the agents using them.</p></div></div>
+      <div class="top"><div class="top-t"><span class="top-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 8V4M9 14h.01M15 14h.01"/></svg></span><div><h1>Agents &amp; activity</h1><p>Every API key, and every decision made for the agents using them.</p></div></div></div>
+      <div class="kpis float" id="ag-stats"></div>
       <div class="stack">
         <div class="card">
           <div class="card-h"><div><h2>Agent report card</h2><p id="rc-sub">What each agent tried, and how often it was stopped.</p></div>
@@ -566,7 +602,7 @@
     <section id="view-playground" class="view hidden">
       <div class="play-hero">
         <div>
-          <h1>Governance <span style="color:#dbeafe">Playground</span></h1>
+          <h1>Governance Playground</h1>
           <p>Simulate any agent request through all 9 security checkpoints—secret scrubbing, policy, residency, 2-of-2 quorum, and Saga rollback.</p>
         </div>
         <div class="actions">
@@ -660,16 +696,24 @@ Standard shipping takes 3 to 7 days.</textarea>
 
     <!-- ============ RUNS ============ -->
     <section id="view-runs" class="view hidden">
-      <div class="top"><div><h1>Run history</h1><p>The last 50 runs through the governance route, from the playground and from connected agents. Select one to inspect it.</p></div>
+      <div class="top"><div class="top-t"><span class="top-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 109-9 9.7 9.7 0 00-6.7 2.7L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/></svg></span><div><h1>Run history</h1><p>The last 50 runs through the governance route, from the playground and from connected agents. Select one to inspect it.</p></div></div>
         <button class="btn" onclick="loadHistory()">Refresh</button></div>
-      <div class="card"><div class="tbl-wrap" id="history-list"></div></div>
+      <div class="kpis float" id="rh-stats"></div>
+      <div class="card"><div class="card-h"><div><h2>All runs</h2><p>Select a run to see every check it went through.</p></div></div><div class="tbl-wrap" id="history-list"></div></div>
     </section>
 
     <!-- ============ SETTINGS & ADMIN ============ -->
     <section id="view-settings" class="view hidden">
       <div class="top">
-        <div><h1>Settings &amp; <span class="accent-txt">Admin</span></h1><p>Manage team users &amp; invites, agent API keys, tenant guard policies, and usage limits.</p></div>
+        <div class="top-t"><span class="top-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 01-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 012.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z"/></svg></span><div><h1>Settings &amp; Admin</h1><p>Manage team users &amp; invites, agent API keys, tenant guard policies, and usage limits.</p></div></div>
         <div class="actions"><button class="btn" onclick="loadSettings()">Refresh</button><a class="btn primary" href="/api/v1/guard/console/export" target="_blank">Export Tenant JSON</a></div>
+      </div>
+      <div class="jump float" id="set-jump">
+        <button type="button" data-jump="rt-card"><b>Red-team test</b><span>Attack your own rules safely</span></button>
+        <button type="button" data-jump="set-policy"><b>Policy</b><span>What agents may and may not do</span></button>
+        <button type="button" data-jump="set-team"><b>Team</b><span>Invite people to review</span></button>
+        <button type="button" data-jump="set-keys"><b>API keys</b><span>Connect an agent</span></button>
+        <button type="button" data-jump="set-usage"><b>Usage</b><span>Your plan and monthly count</span></button>
       </div>
       <div id="settings-auth-note" class="banner warn hidden">Local demo mode is active (<code>AGENTOPS_DASHBOARD_AUTH=off</code>). Sign in as a tenant admin with auth enabled to invite users, mint DB keys, or save custom policies.</div>
       <div class="card" id="rt-card" style="margin-bottom:18px">
@@ -687,7 +731,7 @@ Standard shipping takes 3 to 7 days.</textarea>
         </div>
       </div>
       <div class="grid g2">
-        <div class="card">
+        <div class="card" id="set-team">
           <div class="card-h"><div><h2>Team &amp; User Invites</h2><p>Invite operators and reviewers into your tenant.</p></div></div>
           <div class="card-b">
             <div class="row2">
@@ -700,7 +744,7 @@ Standard shipping takes 3 to 7 days.</textarea>
           </div>
         </div>
 
-        <div class="card">
+        <div class="card" id="set-keys">
           <div class="card-h"><div><h2>Agent API Keys</h2><p>Create or revoke database-backed API keys.</p></div></div>
           <div class="card-b">
             <div class="row2">
@@ -713,7 +757,7 @@ Standard shipping takes 3 to 7 days.</textarea>
           </div>
         </div>
 
-        <div class="card">
+        <div class="card" id="set-policy">
           <div class="card-h"><div><h2>Tenant Guard Policy</h2><p id="pol-source">Policy rules enforced on every agent action.</p></div>
             <a class="btn sm" href="/evidence" target="_blank" rel="noopener">Evidence pack</a></div>
           <div class="card-b">
@@ -792,6 +836,7 @@ Standard shipping takes 3 to 7 days.</textarea>
           </div>
         </div>
 
+        <div class="stack" style="align-content:start">
         <div class="card">
           <div class="card-h"><div><h2>Test argument rules</h2><p>Try the rules above against sample arguments. Nothing is saved or recorded.</p></div></div>
           <div class="card-b">
@@ -822,12 +867,13 @@ Standard shipping takes 3 to 7 days.</textarea>
           </div>
         </div>
 
-        <div class="card">
+        <div class="card" id="set-usage">
           <div class="card-h"><div><h2>Plan &amp; Monthly Usage</h2><p>Decision meter and subscription status.</p></div></div>
           <div class="card-b" id="usage-box">
             <p class="muted">Loading usage &amp; plan…</p>
           </div>
         </div>
+      </div>
       </div>
     </section>
   </div></main>
@@ -849,6 +895,7 @@ Standard shipping takes 3 to 7 days.</textarea>
   let currentApprovalId = null;
   let lastRunResult = null;
   let consoleUser = null;
+  let userReady = null;  // settled once we know who is signed in
   let activity = [];
   let actFilter = 'all';
   let runsCache = [];
@@ -899,7 +946,11 @@ Standard shipping takes 3 to 7 days.</textarea>
     return s < 60 ? `${s}s ago` : s < 3600 ? `${Math.round(s / 60)}m ago` : s < 86400 ? `${Math.round(s / 3600)}h ago` : new Date(iso).toLocaleDateString();
   }
   const EMPTY_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.5 5.1L2 12v6a2 2 0 002 2h16a2 2 0 002-2v-6l-3.5-6.9A2 2 0 0016.7 4H7.3a2 2 0 00-1.8 1.1z"/></svg>';
-  const empty = (title, text) => `<div class="empty">${EMPTY_ICON}<b>${esc(title)}</b>${text}</div>`;
+  const empty = (title, text) => `<div class="empty">${EMPTY_ICON}<b>${esc(title)}</b><p>${text}</p></div>`;
+  // One row of number cards under a page heading: [label, value, note, tone]
+  function stats(id, cards) {
+    $(id).innerHTML = cards.map(([k, v, note, tone]) => `<div class="card kpi ${tone === 'warn' ? 'alert' : ''}"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div><div class="s">${esc(note)}</div></div>`).join('');
+  }
   const STATUS_LABEL = { allow: 'Allowed', deny: 'Blocked', pending: 'Pending', expired: 'Expired' };
 
   /* ---------------- views ---------------- */
@@ -909,6 +960,7 @@ Standard shipping takes 3 to 7 days.</textarea>
     VIEWS.forEach(v => $('view-' + v).classList.toggle('hidden', v !== view));
     document.querySelectorAll('.nav[data-view]').forEach(b => b.classList.toggle('active', b.dataset.view === view));
     if (location.hash !== '#' + view) history.replaceState(null, '', '#' + view);
+    if (view === 'approvals') loadApprovalRules();
     if (view === 'runs') loadHistory();
     if (view === 'agentruns') loadAgentRuns();
     if (view === 'settings') loadSettings();
@@ -922,6 +974,17 @@ Standard shipping takes 3 to 7 days.</textarea>
   window.addEventListener('hashchange', () => show(location.hash.slice(1)));
 
   /* ---------------- approvals ---------------- */
+  async function loadApprovalRules() {
+    try {
+      const pol = await fetchJson('/api/v1/guard/console/policy');
+      const tags = pol.approval_required_prefixes || [];
+      const rules = (pol.arg_rules || []).filter(r => r.effect === 'require_approval');
+      $('ap-rules').innerHTML = `<p style="margin-bottom:10px">Actions that start with:</p>${tags.map(t => `<span class="tag">${esc(t)}</span>`).join(' ') || '<span class="muted">none set</span>'}`
+        + (rules.length ? `<p style="margin:14px 0 10px">Rules on the details:</p>${rules.map(r => `<span class="tag">${esc(r.name || r.action)}</span>`).join(' ')}` : '')
+        + '<p class="muted" style="margin-top:14px;font-size:13px">An agent can also ask for approval itself by marking an action as high risk.</p>';
+    } catch { $('ap-rules').innerHTML = '<p class="muted">Your policy could not be loaded.</p>'; }
+  }
+  document.addEventListener('click', e => { const j = e.target.closest('[data-jump]'); if (j) $(j.dataset.jump).scrollIntoView({ behavior: 'smooth', block: 'start' }); });
   function reviewerName() { return consoleUser || $('reviewer').value.trim(); }
   function inboxItem(a, compact) {
     const signed = a.signatures || [];
@@ -944,6 +1007,13 @@ Standard shipping takes 3 to 7 days.</textarea>
     $('kpi-wait-card').classList.toggle('alert', n > 0);
     $('kpi-wait-s').textContent = n ? `Oldest waiting ${Math.round(Math.max(...items.map(a => a.waiting_seconds)) / 60)} min` : 'Nothing paused';
     $('inbox-list').innerHTML = n ? items.map(a => inboxItem(a, false)).join('') : empty('Inbox zero', 'Nothing is waiting for approval. Requests with risk="high", or matching a server approval rule, will appear here.');
+    const mins = f => Math.round(f / 60) + ' min';
+    stats('ap-stats', [
+      ['Waiting now', n, n ? 'Needs a person to decide' : 'Nothing paused', n ? 'warn' : ''],
+      ['Oldest request', n ? mins(Math.max(...items.map(a => a.waiting_seconds))) : '—', 'Time spent waiting'],
+      ['Next to expire', n ? mins(Math.min(...items.map(a => a.expires_in_seconds))) : '—', 'Then it is refused'],
+      ['Half approved', items.filter(a => (a.signatures || []).length).length, 'Need one more person'],
+    ]);
     $('ov-inbox').innerHTML = n ? items.slice(0, 3).map(a => inboxItem(a, true)).join('') + (n > 3 ? `<div class="req"><button class="btn sm" data-goto="approvals">See all ${n} requests</button></div>` : '') : empty('Nothing needs you', 'Paused agent actions will show up here.');
   }
   async function decide(id, kind, reason) {
@@ -995,7 +1065,9 @@ Standard shipping takes 3 to 7 days.</textarea>
   function renderSparkline(decisions) {
     const bins = 8;
     const counts = new Array(bins).fill(0);
-    decisions.slice(0, 64).forEach((d, i) => { counts[bins - 1 - (i % bins)] += 1; });
+const times = decisions.map(d => Date.parse(d.created_at)).filter(Number.isFinite);
+    const first = Math.min(...times), span = Math.max(1, Math.max(...times) - first);
+    times.forEach(t => { counts[Math.min(bins - 1, Math.floor((t - first) / span * bins))] += 1; });
     const maxVal = Math.max(1, ...counts);
     const w = 320, h = 72, pad = 10;
     const pts = counts.map((v, i) => {
@@ -1042,7 +1114,19 @@ Standard shipping takes 3 to 7 days.</textarea>
     $('by-source').innerHTML = srcs.length
       ? '<div class="label" style="margin:0">By way in</div>' + srcs.map(([s, n]) => `<div class="bar-row"><span class="mono" style="font-size:12px">${esc(s)}</span><div class="track"><span style="width:${n / max * 100}%"></span></div><b>${n}</b></div>`).join('')
       : '<p class="muted" style="font-size:12.5px">No source traffic recorded yet.</p>';
+    const byAgent = {};
+    activity.forEach(d => { byAgent[d.agent_id] = (byAgent[d.agent_id] || 0) + 1; });
+    const agents = Object.entries(byAgent).sort((a, b) => b[1] - a[1]).slice(0, 5);
+    $('by-agent').innerHTML = agents.map(([a, n]) => `<div class="bar-row"><span style="overflow-wrap:anywhere">${esc(a)}</span><div class="track"><span style="width:${n / agents[0][1] * 100}%"></span></div><b>${n}</b></div>`).join('')
+      || '<p class="muted">No agents yet.</p>';
     renderSparkline(activity);
+    $('ap-recent').innerHTML = activityRows(activity.filter(d => d.status !== 'pending').slice(0, 8), true);
+    stats('ag-stats', [
+      ['Agents seen', new Set(activity.map(d => d.agent_id)).size, `In the last ${total} decisions`],
+      ['Allowed', counts.allow, total ? `${allowPct}% of decisions` : 'No decisions yet'],
+      ['Blocked', counts.deny, 'By a rule or a reviewer'],
+      ['Waiting', counts.pending, 'For a person to decide', counts.pending ? 'warn' : ''],
+    ]);
   }
   $('act-search').addEventListener('input', renderActivity);
   $('act-filter').addEventListener('click', e => {
@@ -1198,6 +1282,14 @@ Standard shipping takes 3 to 7 days.</textarea>
     try {
       const h = await fetchJson('/api/v1/live/runs');
       runsCache = h.runs;
+      const ended = f => runsCache.filter(r => f.includes(r.final_state)).length;
+      const avg = runsCache.length ? runsCache.reduce((t, r) => t + (Number(r.total_duration_ms) || 0), 0) / runsCache.length : 0;
+      stats('rh-stats', [
+        ['Runs shown', runsCache.length, 'The latest 50 at most'],
+        ['Completed', ended(['COMPLETED']), 'Passed every check'],
+        ['Stopped', ended(['BLOCKED', 'FAILED', 'COMPENSATED']), 'Blocked, failed or undone'],
+        ['Average check time', runsCache.length ? avg.toFixed(1) + ' ms' : '—', 'For the runs shown'],
+      ]);
       $('history-list').innerHTML = runsCache.length
         ? `<table class="stack-tbl"><thead><tr><th>Run</th><th>Agent</th><th>Action</th><th>Final state</th><th>Result</th><th class="num-col">Duration</th><th>When</th></tr></thead><tbody>` +
           runsCache.map((r, i) => {
@@ -1306,6 +1398,7 @@ Standard shipping takes 3 to 7 days.</textarea>
     } catch (err) { showError(err.message); }
   }
   async function loadAgentRuns(quiet) {
+    await userReady;
     if (!consoleTenant && !$('ar-tenant').options.length) {
       try {
         const keys = (await fetchJson('/api/v1/guard/console/keys')).keys;
@@ -1320,6 +1413,12 @@ Standard shipping takes 3 to 7 days.</textarea>
     try {
       const items = (await fetchJson(runUrl('?limit=100'))).runs;
       const plans = items.filter(r => r.plan_status === 'pending' && r.status === 'active');
+      stats('ar-stats', [
+        ['Active runs', items.filter(r => r.status === 'active').length, `Of ${items.length} runs shown`],
+        ['Plans to approve', plans.length, plans.length ? 'Needs two people' : 'Nothing waiting', plans.length ? 'warn' : ''],
+        ['Blocked steps', items.reduce((t, r) => t + (Number(r.denied_steps) || 0), 0), 'Stopped by your rules'],
+        ['Sub-agents', items.filter(r => r.depth).length, 'Started by another agent'],
+      ]);
       $('nav-plans').textContent = plans.length;
       $('nav-plans').classList.toggle('hot', plans.length > 0);
       $('ar-plans').innerHTML = plans.length ? plans.map(planItem).join('') : empty('No plans waiting', 'Agents submit plans with <code>run.submit_plan([...])</code>; they show up here for approval.');
@@ -1431,7 +1530,7 @@ Standard shipping takes 3 to 7 days.</textarea>
   async function loadReport() {
     try {
       const r = await fetchJson(`/api/v1/guard/console/agents/report?days=${rcDays}`);
-      $('rc-sub').textContent = `${r.decisions} checks in the last ${r.days} days${r.capped ? ' (the 500 most recent)' : ''}. Grey bars are checks per day; red is the part that was stopped.`;
+      $('rc-sub').textContent = `${r.decisions} checks in the last ${r.days} days${r.capped ? ' (the 500 most recent)' : ''}. Light blue bars are checks per day; red is the part that was stopped.`;
       if (!r.agents.length) { $('rc-list').innerHTML = '<p class="muted">No agent activity in this period yet.</p>'; return; }
       $('rc-list').innerHTML = `<div class="rc">${r.agents.map(a => `
         <div class="rc-row">
@@ -1651,6 +1750,7 @@ Standard shipping takes 3 to 7 days.</textarea>
     $('pol-pack-note').classList.remove('hidden');
   }
   async function loadSettings() {
+    await userReady;
     showPacks();
     showRetention();
     $('settings-auth-note').classList.toggle('hidden', !!consoleUser);
@@ -1669,7 +1769,7 @@ Standard shipping takes 3 to 7 days.</textarea>
       } else {
         const pct = u.limit ? Math.min(100, Math.round((u.used || 0) / u.limit * 100)) : 0;
         $('usage-box').innerHTML = `<div style="display:flex;justify-content:space-between;margin-bottom:8px"><span>Plan: <b>${esc(u.plan_code || 'free')}</b></span><span><b>${esc(u.used || 0)}</b> / ${esc(u.limit || '∞')}</span></div>
-          <div style="height:10px;border-radius:999px;background:var(--sunken);overflow:hidden"><div style="width:${pct}%;height:100%;background:var(--grad-hero)"></div></div>`;
+          <div style="height:10px;border-radius:999px;background:var(--track);overflow:hidden"><div style="width:${pct}%;height:100%;background:var(--grad-hero)"></div></div>`;
       }
     } catch { $('usage-box').innerHTML = '<p class="muted">Usage unavailable.</p>'; }
 
@@ -1835,9 +1935,10 @@ Standard shipping takes 3 to 7 days.</textarea>
   }
 
   Object.assign(window, { runLive, signQuorum, signOut, downloadReport, loadHistory, loadSettings, createInvite, revokeInvite, createApiKey, savePolicy, testArgRules, testPii, loadShadow, previewPolicy, previewDigest, checkGrounding, exportGrounding, runRedTeam, applyRedTeamFixes, downloadRedTeam });
+  userReady = loadConsoleUser();
   show(location.hash.slice(1) || 'overview');
   loadSetup();
-  loadConsoleUser().then(refreshOps);
+  userReady.then(refreshOps);
   health();
   initScenarios();
   setInterval(() => { if (!document.hidden) refreshOps(); }, 4000);

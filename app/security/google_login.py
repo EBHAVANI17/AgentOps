@@ -128,7 +128,7 @@ def unseal(purpose: str, token: Optional[str]) -> Optional[dict[str, Any]]:
 
 
 # ----------------------------------------------------------------- the flow
-def begin(*, next_path: str, link_user: Optional[str] = None) -> tuple[str, str]:
+def begin(*, next_path: str, link_user: Optional[str] = None, invite: Optional[str] = None) -> tuple[str, str]:
     """(Google URL to open, value for the state cookie)."""
     state, nonce, verifier = (secrets.token_urlsafe(32) for _ in range(3))
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
@@ -143,7 +143,8 @@ def begin(*, next_path: str, link_user: Optional[str] = None) -> tuple[str, str]
         "code_challenge_method": "S256",
         "prompt": "select_account",
     }
-    cookie = seal("state", {"s": state, "n": nonce, "v": verifier, "next": next_path, "link": link_user}, STATE_SECONDS)
+    saved = {"s": state, "n": nonce, "v": verifier, "next": next_path, "link": link_user, "invite": invite}
+    cookie = seal("state", saved, STATE_SECONDS)
     return f"{AUTH_URL}?{urlencode(query)}", cookie
 
 
@@ -354,11 +355,49 @@ def _username_base(email: str) -> str:
     return base if len(base) >= 2 else f"user-{base}".rstrip("-")
 
 
+def _new_user(conn: Any, email: str, *, tenant_id: str, role: str) -> tuple[Any, str, str]:
+    """A new account named after the email. Returns (user_id, username, password_hash)."""
+    from app.security import demo
+    from app.security.tenancy import insert_console_user
+
+    # No one knows this password; the account signs in with Google.
+    hashed = operator_auth.hash_password(secrets.token_urlsafe(48))
+    base = _username_base(email)
+    reserved = {*operator_auth.configured_users(), demo.DEMO_USER}
+    for name in (base, *(f"{base}-{secrets.token_hex(3)}" for _ in range(4))):
+        if name in reserved:
+            continue
+        user_id = insert_console_user(conn, name, hashed, tenant_id=tenant_id, role=role)
+        if user_id is not None:
+            return user_id, name, hashed
+    raise ValueError("Couldn't pick a username. Try again.")
+
+
+def join(token: str, identity: GoogleIdentity) -> operator_auth.LoginResult:
+    """Accept a team invite with a Google account that has no AgentOps account yet."""
+    import sqlalchemy as sa
+
+    from app.security.invites import claim_invite, preview_invite
+    from app.security.tenancy import owner_transaction
+
+    preview_invite(token)  # also refuses a workspace that is suspended
+    with owner_transaction() as conn:
+        invite = claim_invite(conn, token)
+        tenant_id, role = str(invite["tenant_id"]), str(invite["role"])
+        user_id, name, hashed = _new_user(conn, identity.email, tenant_id=tenant_id, role=role)
+        _attach(conn, user_id, identity.subject, identity.email, created_account=True)
+        conn.execute(
+            sa.text("UPDATE public.tenant_invites SET accepted_username = :u WHERE invite_id = :i"),
+            {"u": name, "i": invite["invite_id"]},
+        )
+    logger.info("Google sign-in joined by invite: user=%s tenant=%s", name, tenant_id)
+    return operator_auth.LoginResult(name, tenant_id=tenant_id, role=role, source="db", password_hash=hashed)
+
+
 def register(*, subject: str, email: str, company_name: str) -> operator_auth.LoginResult:
     """New workspace and admin account for a Google account that has none."""
-    from app.security import demo
     from app.security.signup import new_workspace_id, signup_enabled
-    from app.security.tenancy import create_tenant, insert_console_user, owner_transaction
+    from app.security.tenancy import create_tenant, owner_transaction
 
     if not signup_enabled():
         raise PermissionError("Public sign-up is disabled.")
@@ -366,20 +405,9 @@ def register(*, subject: str, email: str, company_name: str) -> operator_auth.Lo
     if len(display) < 2:
         raise ValueError("Company name must be at least 2 characters.")
     tenant_id = new_workspace_id(display)
-    # No one knows this password; the account signs in with Google.
-    hashed = operator_auth.hash_password(secrets.token_urlsafe(48))
-    base = _username_base(email)
-    reserved = {*operator_auth.configured_users(), demo.DEMO_USER}
-    names = [n for n in (base, *(f"{base}-{secrets.token_hex(3)}" for _ in range(4))) if n not in reserved]
-
     with owner_transaction() as conn:
         create_tenant(conn, tenant_id, display)
-        for name in names:
-            user_id = insert_console_user(conn, name, hashed, tenant_id=tenant_id, role="admin")
-            if user_id is not None:
-                break
-        else:
-            raise ValueError("Couldn't pick a username. Try again.")
+        user_id, name, hashed = _new_user(conn, email, tenant_id=tenant_id, role="admin")
         _attach(conn, user_id, subject, email, created_account=True)
     logger.info("Google sign-up: user=%s tenant=%s", name, tenant_id)
     return operator_auth.LoginResult(name, tenant_id=tenant_id, role="admin", source="db", password_hash=hashed)

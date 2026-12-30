@@ -79,7 +79,7 @@ python scripts/create_dashboard_user.py alice          # asks for a password (12
 python scripts/create_dashboard_user.py --session-secret
 # Or create a tenant-scoped DB operator (needs e2e5008+):
 python scripts/create_tenant_user.py --tenant tenant-acme --username alice --role admin
-# Invites (e2e5013+): admin creates a token; recipient accepts into the tenant
+# Invites (e2e5013+): easiest from Settings > Team, which gives a /join link to send. Or by script:
 python scripts/create_invite.py --tenant tenant-acme --role reviewer
 python scripts/accept_invite.py --token <token> --username bob
 ```
@@ -97,6 +97,8 @@ DB operators from `create_tenant_user.py` do not need `AGENTOPS_DASHBOARD_USERS`
 
 - Sign-in sets an HttpOnly, SameSite=Strict session cookie (default 8 hours,
   `AGENTOPS_DASHBOARD_SESSION_HOURS`). Set `AGENTOPS_DASHBOARD_COOKIE_SECURE=true` behind HTTPS.
+- Roles: `admin` can do everything, `reviewer` can approve, reject and stop, `viewer` can only look
+  (every write answers 403).
 - Changing a user's password, or removing the user, ends their sessions.
 - Five failed sign-ins for a username from one address lock it for 15 minutes.
 - Cross-site POSTs to the console APIs are refused (403).
@@ -121,6 +123,7 @@ Free, and off until you set it up:
 | --- | --- |
 | In `AGENTOPS_DASHBOARD_USERS` | `AGENTOPS_GOOGLE_USERS=me@gmail.com=alice` (Gmail or Google Workspace addresses) |
 | In the database | Sign in with the password once, then Settings > Google sign-in > Connect |
+| Invited person | Opens the invite link and presses **Join with Google** |
 | New person | With `AGENTOPS_PUBLIC_SIGNUP=on`, they name a workspace. Otherwise they are refused |
 
 An existing account is never matched by email on its own, so controlling an address isn't enough to

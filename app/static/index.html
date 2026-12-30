@@ -310,6 +310,7 @@
               font-size: 13.5px; color: var(--ink-2); }
   /* Read-only demo: hide buttons that would only answer "not allowed". */
   body.demo [data-sign], body.demo [data-reject], body.demo [data-run-act], body.demo .req-acts .btn { display: none !important; }
+  body.viewer [data-sign], body.viewer [data-reject], body.viewer [data-run-act], body.viewer .req-acts .btn { display: none !important; }
   .packs { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; margin-bottom: 6px; }
   .pack { text-align: left; display: grid; gap: 3px; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line);
           background: var(--surface); cursor: pointer; font: inherit; color: var(--ink); }
@@ -736,7 +737,7 @@ Standard shipping takes 3 to 7 days.</textarea>
           <div class="card-b">
             <div class="row2">
               <div><label for="inv-email">Email (optional)</label><input id="inv-email" placeholder="alice@company.com" /></div>
-              <div><label for="inv-role">Role</label><select id="inv-role"><option value="reviewer">reviewer</option><option value="admin">admin</option></select></div>
+              <div><label for="inv-role">Role</label><select id="inv-role"><option value="reviewer">reviewer</option><option value="viewer">viewer</option><option value="admin">admin</option></select></div>
             </div>
             <button class="btn primary sm" style="margin-top:12px" onclick="createInvite()">Create invite</button>
             <div id="inv-token-box" class="banner warn hidden" style="margin-top:12px"></div>
@@ -1488,6 +1489,10 @@ const times = decisions.map(d => Date.parse(d.created_at)).filter(Number.isFinit
       $('reviewer-box').classList.add('hidden');
       $('btn-sign-1').textContent = `Sign as ${me.username}`;
       $('btn-sign-2').classList.add('hidden');
+      if (me.role === 'viewer' && !me.demo) {
+        document.body.classList.add('viewer');
+        $('user-role').textContent = 'Viewer (read-only)';
+      }
       if (me.demo) {
         document.body.classList.add('demo');
         $('demo-bar').classList.remove('hidden');
@@ -1827,7 +1832,13 @@ const times = decisions.map(d => Date.parse(d.created_at)).filter(Number.isFinit
     try {
       const res = await post('/api/v1/guard/console/invites', { email: $('inv-email').value.trim() || null, role: $('inv-role').value });
       const box = $('inv-token-box');
-      box.textContent = `Invite token (shown once): ${res.token}`;
+      const link = location.origin + res.join_path;
+      box.innerHTML = `<div style="width:100%"><b>Send this link to the person you're inviting.</b><br />It works once, and is shown only now.
+        <div style="display:flex;gap:8px;margin-top:10px"><input id="inv-link" readonly style="flex:1;min-width:0" value="${esc(link)}" aria-label="Invite link" /><button class="btn sm" id="inv-copy" style="white-space:nowrap">Copy link</button></div></div>`;
+      $('inv-copy').addEventListener('click', async () => {
+        $('inv-link').select();
+        try { await navigator.clipboard.writeText(link); $('inv-copy').textContent = 'Copied'; } catch { toast('Press Ctrl+C to copy the link.'); }
+      });
       box.classList.remove('hidden');
       toast('Invite created.');
       loadSettings();

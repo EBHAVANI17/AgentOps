@@ -235,6 +235,17 @@ def serve_signup(request: Request) -> Response:
     return HTMLResponse(content=_static_html("signup.html"), headers=_NO_STORE)
 
 
+@app.get("/join", response_class=HTMLResponse, include_in_schema=False)
+def serve_join() -> HTMLResponse:
+    """Where an invited person picks their sign-in. The token is after '#', so we never see it here."""
+    _require_console_enabled()
+    return HTMLResponse(content=_static_html("join.html"), headers={**_NO_STORE, "Referrer-Policy": "no-referrer"})
+
+
+class ConsoleInvitePreviewRequest(BaseModel):
+    token: str = Field(min_length=1, max_length=256)
+
+
 class ConsoleLoginRequest(BaseModel):
     username: str = Field(min_length=1, max_length=64)
     password: str = Field(min_length=1, max_length=256)
@@ -301,6 +312,11 @@ def console_invite_preview(token: str = "") -> dict[str, Any]:
         return preview_invite(token)
     except LookupError as exc:
         raise StarletteHTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@app.post("/api/v1/console/invites/preview", tags=["Console Auth"], summary="Preview an invite, token in the body")
+def console_invite_preview_post(body: ConsoleInvitePreviewRequest) -> dict[str, Any]:
+    return console_invite_preview(body.token)
 
 
 @app.post("/api/v1/console/invites/accept", tags=["Console Auth"], summary="Accept an invite and create a console user")
@@ -408,6 +424,10 @@ def _start_session(result: operator_auth.LoginResult, response: Response) -> dic
 
 
 # ----------------------------------------------------------------- Google sign-in
+class GoogleJoinRequest(BaseModel):
+    token: str = Field(min_length=8, max_length=256)
+
+
 class GoogleSignupRequest(BaseModel):
     company_name: str = Field(min_length=2, max_length=200)
 
@@ -483,6 +503,31 @@ def google_start(request: Request, next: str = "/", connect: bool = False) -> Re
     return response
 
 
+@app.post("/api/v1/console/google/join", tags=["Console Auth"], summary="Accept a team invite with Google")
+def google_join(body: GoogleJoinRequest, request: Request, response: Response) -> dict[str, Any]:
+    """Returns the Google address to open. A POST so the invite token never appears in a URL we log."""
+    _require_google()
+    from app import shared_state
+    from app.security import google_login
+    from app.security.invites import preview_invite
+
+    if not operator_auth._same_origin(request):  # noqa: SLF001
+        raise StarletteHTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-site request refused.")
+    allowed, retry = shared_state.throttle(f"google-login:{_client_ip(request)}", 30, 600)
+    if not allowed:
+        raise StarletteHTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Too many tries. Wait a few minutes.",
+            headers={"Retry-After": str(retry)},
+        )
+    try:
+        preview_invite(body.token)
+    except LookupError as exc:
+        raise StarletteHTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    url, cookie = google_login.begin(next_path="/", invite=body.token.strip())
+    _google_cookie(response, google_login.STATE_COOKIE, cookie, google_login.STATE_SECONDS, "lax")
+    return {"url": url}
+
+
 @app.get("/api/v1/console/google/callback", include_in_schema=False)
 def google_callback(request: Request, code: str = "", state: str = "", error: str = "") -> Response:
     _require_google()
@@ -501,7 +546,15 @@ def google_callback(request: Request, code: str = "", state: str = "", error: st
             except ValueError as exc:
                 raise google_login.GoogleLoginError("taken", str(exc)) from exc
             return _continue_to("/?google=connected#settings")
-        result = google_login.resolve(identity)
+        if saved.get("invite"):
+            try:
+                result = google_login.join(saved["invite"], identity)
+            except ValueError as exc:
+                raise google_login.GoogleLoginError("has_account", str(exc)) from exc
+            except LookupError as exc:
+                raise google_login.GoogleLoginError("invite", str(exc)) from exc
+        else:
+            result = google_login.resolve(identity)
         if result is None and not signup_enabled():
             raise google_login.GoogleLoginError("no_account", "no account for this Google account")
     except google_login.GoogleLoginError as exc:

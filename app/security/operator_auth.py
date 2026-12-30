@@ -385,6 +385,21 @@ def _same_origin(request: Request) -> bool:
     return urlsplit(origin).netloc.lower() == host.lower()
 
 
+# What a viewer may POST: checks that change nothing, and their own Google connection.
+_VIEWER_POSTS = frozenset(
+    {
+        "/api/v1/console/google/disconnect",
+        *(
+            f"/api/v1/guard/console/{path}"
+            for path in (
+                "redteam", "grounding/run", "grounding/export", "audit/verify", "policy/what-if",
+                "policy/injection/test", "policy/pii/test", "policy/arg-rules/test",
+            )
+        ),
+    }
+)
+
+
 def require_operator(request: Request) -> Optional[str]:
     """Dependency for console APIs: 401 without a valid session, 403 for cross-site writes."""
     if not auth_enabled():
@@ -402,4 +417,14 @@ def require_operator(request: Request) -> Optional[str]:
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="This is the read-only demo. Create an account to approve, reject or change settings.",
             )
+    if (
+        session.role == "viewer"
+        and session.source != "demo"
+        and request.method not in {"GET", "HEAD", "OPTIONS"}
+        and request.url.path not in _VIEWER_POSTS
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your role is viewer: you can look, but not approve, reject or change anything.",
+        )
     return session.username

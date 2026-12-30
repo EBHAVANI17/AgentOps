@@ -22,6 +22,34 @@ def _token_hash(raw: str) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
+def join_path(token: str) -> str:
+    """The page an invited person opens. The token sits after '#', which browsers never send to
+    a server, so it stays out of access logs and referrers."""
+    return f"/join#{token}"
+
+
+def claim_invite(conn: Any, token: str, username: Optional[str] = None) -> Any:
+    """Use up an open invite inside the caller's transaction; the caller then adds the account."""
+    import sqlalchemy as sa
+
+    invite = conn.execute(
+        sa.text(
+            """
+            UPDATE public.tenant_invites
+            SET accepted_at = now(), accepted_username = :u
+            WHERE token_hash = :th
+              AND accepted_at IS NULL AND revoked_at IS NULL
+              AND expires_at > now()
+            RETURNING invite_id, tenant_id, role
+            """
+        ),
+        {"th": _token_hash(token.strip()), "u": username},
+    ).mappings().one_or_none()
+    if invite is None:
+        raise LookupError("Invite could not be accepted (already used or expired).")
+    return invite
+
+
 def _row_public(row: Any, *, include_token: bool = False, token: Optional[str] = None) -> dict[str, Any]:
     out = {
         "invite_id": str(row["invite_id"]),
@@ -133,11 +161,10 @@ def create_invite(
                 email_v,
                 f"You're invited to AgentOps ({tid})",
                 (
-                    f"You were invited to tenant '{tid}' as {role_v}.\n\n"
-                    f"Preview: {base}/api/v1/console/invites/preview?token={raw}\n"
-                    f"Accept via POST {base}/api/v1/console/invites/accept "
-                    f"or: python scripts/accept_invite.py --token {raw} --username <you>\n"
-                    f"Expires: {expires.isoformat()}\n"
+                    f"You were invited to the AgentOps workspace '{tid}' as {role_v}.\n\n"
+                    f"Open this link to choose your sign-in:\n{base}{join_path(raw)}\n\n"
+                    f"It works once and expires on {expires:%d %B %Y at %H:%M} UTC.\n"
+                    "If you didn't expect this, ignore this email.\n"
                 ),
             )
         except Exception:  # noqa: BLE001
@@ -221,8 +248,6 @@ def preview_invite(token: str) -> dict[str, Any]:
 
 def accept_invite(token: str, username: str, password: str) -> dict[str, Any]:
     """Consume an open invite and create a NEW console user in its tenant."""
-    import sqlalchemy as sa
-
     if len(password) < MIN_PASSWORD_LENGTH:
         raise ValueError(f"Password must be at least {MIN_PASSWORD_LENGTH} characters.")
     name = _valid_username(username)
@@ -232,21 +257,7 @@ def accept_invite(token: str, username: str, password: str) -> dict[str, Any]:
     # One transaction: the invite is used up only if the account is created, and an existing
     # username is refused (an invite must never reset someone else's password).
     with owner_transaction() as conn:
-        invite = conn.execute(
-            sa.text(
-                """
-                UPDATE public.tenant_invites
-                SET accepted_at = now(), accepted_username = :u
-                WHERE token_hash = :th
-                  AND accepted_at IS NULL AND revoked_at IS NULL
-                  AND expires_at > now()
-                RETURNING invite_id, tenant_id, role
-                """
-            ),
-            {"th": _token_hash(token.strip()), "u": name},
-        ).mappings().one_or_none()
-        if invite is None:
-            raise LookupError("Invite could not be accepted (already used or expired).")
+        invite = claim_invite(conn, token, name)
         if insert_console_user(conn, name, hashed, tenant_id=invite["tenant_id"], role=invite["role"]) is None:
             raise ValueError("That username is already taken.")
 

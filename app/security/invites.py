@@ -11,7 +11,7 @@ from typing import Any, Optional
 from uuid import UUID
 
 from app.security.operator_auth import MIN_PASSWORD_LENGTH, hash_password
-from app.security.tenancy import ROLES, _valid_role, _valid_username, upsert_console_user
+from app.security.tenancy import ROLES, _valid_role, _valid_username, insert_console_user, owner_transaction
 
 logger = logging.getLogger("agentops.security.invites")
 
@@ -220,28 +220,19 @@ def preview_invite(token: str) -> dict[str, Any]:
 
 
 def accept_invite(token: str, username: str, password: str) -> dict[str, Any]:
-    """Consume an open invite: create/update console user + membership."""
+    """Consume an open invite and create a NEW console user in its tenant."""
     import sqlalchemy as sa
-
-    from app.db.config import create_migrator_engine
 
     if len(password) < MIN_PASSWORD_LENGTH:
         raise ValueError(f"Password must be at least {MIN_PASSWORD_LENGTH} characters.")
     name = _valid_username(username)
-    th = _token_hash(token.strip())
     preview = preview_invite(token)
-    role = preview["role"]
-    tenant_id = preview["tenant_id"]
     hashed = hash_password(password)
 
-    # Create user via existing bootstrap path, then mark invite accepted as owner.
-    op = upsert_console_user(name, hashed, tenant_id=tenant_id, role=role)
-    engine = create_migrator_engine()
-    from app.db.session import set_owner_role
-
-    with engine.begin() as conn:
-        set_owner_role(conn)
-        updated = conn.execute(
+    # One transaction: the invite is used up only if the account is created, and an existing
+    # username is refused (an invite must never reset someone else's password).
+    with owner_transaction() as conn:
+        invite = conn.execute(
             sa.text(
                 """
                 UPDATE public.tenant_invites
@@ -249,18 +240,20 @@ def accept_invite(token: str, username: str, password: str) -> dict[str, Any]:
                 WHERE token_hash = :th
                   AND accepted_at IS NULL AND revoked_at IS NULL
                   AND expires_at > now()
-                RETURNING invite_id
+                RETURNING invite_id, tenant_id, role
                 """
             ),
-            {"th": th, "u": name},
+            {"th": _token_hash(token.strip()), "u": name},
         ).mappings().one_or_none()
-        if updated is None:
+        if invite is None:
             raise LookupError("Invite could not be accepted (already used or expired).")
+        if insert_console_user(conn, name, hashed, tenant_id=invite["tenant_id"], role=invite["role"]) is None:
+            raise ValueError("That username is already taken.")
 
     return {
-        "username": op.username,
-        "tenant_id": op.tenant_id,
-        "role": op.role,
-        "invite_id": str(updated["invite_id"]),
+        "username": name,
+        "tenant_id": preview["tenant_id"],
+        "role": preview["role"],
+        "invite_id": str(invite["invite_id"]),
         "status": "accepted",
     }

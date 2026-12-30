@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import logging
 import re
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Optional
+from typing import Any, Iterator, Optional
 from uuid import UUID
 
 logger = logging.getLogger("agentops.security.tenancy")
@@ -110,6 +111,63 @@ def ensure_tenant(tenant_id: str, name: Optional[str] = None) -> str:
     return tid
 
 
+@contextmanager
+def owner_transaction() -> Iterator[Any]:
+    """One transaction as the table owner (accounts are written before any tenant is known)."""
+    from app.db.config import create_migrator_engine
+    from app.db.session import set_owner_role
+
+    engine = create_migrator_engine()
+    try:
+        with engine.begin() as conn:
+            set_owner_role(conn)
+            yield conn
+    finally:
+        engine.dispose()
+
+
+def create_tenant(conn: Any, tenant_id: str, name: str) -> None:
+    """Create a new tenant; refuses an id that exists, so nobody signs up into another's workspace."""
+    import sqlalchemy as sa
+
+    added = conn.execute(
+        sa.text(
+            """
+            INSERT INTO public.tenants (tenant_id, name) VALUES (:id, :name)
+            ON CONFLICT (tenant_id) DO NOTHING RETURNING tenant_id
+            """
+        ),
+        {"id": _valid_tenant(tenant_id), "name": name},
+    ).scalar()
+    if added is None:
+        raise ValueError("That tenant id is already taken.")
+
+
+def insert_console_user(
+    conn: Any, username: str, password_hash: str, *, tenant_id: str, role: str
+) -> Optional[UUID]:
+    """Add a NEW user and membership. None if the username exists: an existing account is never
+    changed here. Use this for anything a member of the public can reach."""
+    import sqlalchemy as sa
+
+    user_id = conn.execute(
+        sa.text(
+            """
+            INSERT INTO public.console_users (username, password_hash) VALUES (:u, :h)
+            ON CONFLICT (username) DO NOTHING RETURNING user_id
+            """
+        ),
+        {"u": _valid_username(username), "h": password_hash},
+    ).scalar()
+    if user_id is None:
+        return None
+    conn.execute(
+        sa.text("INSERT INTO public.tenant_memberships (tenant_id, user_id, role) VALUES (:t, :u, :r)"),
+        {"t": tenant_id, "u": user_id, "r": _valid_role(role)},
+    )
+    return UUID(str(user_id))
+
+
 def upsert_console_user(
     username: str,
     password_hash: str,
@@ -118,7 +176,8 @@ def upsert_console_user(
     role: str = "admin",
     tenant_name: Optional[str] = None,
 ) -> ConsoleOperator:
-    """Create/update a console user and membership (migrator/owner path for bootstrap)."""
+    """Create/update a console user and membership (operator scripts only: it replaces the
+    password of an existing user, so public routes use insert_console_user)."""
     import sqlalchemy as sa
 
     from app.db.config import create_migrator_engine

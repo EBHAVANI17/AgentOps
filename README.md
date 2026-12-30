@@ -105,6 +105,29 @@ DB operators from `create_tenant_user.py` do not need `AGENTOPS_DASHBOARD_USERS`
 - `AGENTOPS_DASHBOARD_AUTH=off` removes the sign-in for a local demo only. Without a session secret,
   a random one is used and every restart signs everyone out.
 
+#### Sign in with Google
+
+Free, and off until you set it up:
+
+1. In [Google Cloud Console](https://console.cloud.google.com/apis/credentials), create a project,
+   fill in the consent screen (External, scopes `openid` and `email`), and publish it to
+   production so that people other than your test users can sign in.
+2. Create an OAuth client of type **Web application** with the redirect address
+   `https://<your-site>/api/v1/console/google/callback`.
+3. Set `AGENTOPS_GOOGLE_CLIENT_ID` and `AGENTOPS_GOOGLE_CLIENT_SECRET`, and
+   `AGENTOPS_PUBLIC_URL=https://<your-site>` (not needed on Render, which supplies its address).
+
+| Account | How it gets Google sign-in |
+| --- | --- |
+| In `AGENTOPS_DASHBOARD_USERS` | `AGENTOPS_GOOGLE_USERS=me@gmail.com=alice` (Gmail or Google Workspace addresses) |
+| In the database | Sign in with the password once, then Settings > Google sign-in > Connect |
+| New person | With `AGENTOPS_PUBLIC_SIGNUP=on`, they name a workspace. Otherwise they are refused |
+
+An existing account is never matched by email on its own, so controlling an address isn't enough to
+take an account over. Accounts are tied to Google's permanent account id (table
+`console_identities`, migration e2e5026), Google's tokens aren't kept, and a password change still
+ends every session. To stop an `AGENTOPS_GOOGLE_USERS` address, remove it; sessions already open
+last until they expire or the password changes.
 
 #### Production settings that matter
 

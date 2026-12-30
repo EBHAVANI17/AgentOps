@@ -867,6 +867,17 @@ Standard shipping takes 3 to 7 days.</textarea>
           </div>
         </div>
 
+        <div class="card hidden" id="set-google">
+          <div class="card-h"><div><h2>Google sign-in</h2><p>Sign in with one click instead of typing your password.</p></div></div>
+          <div class="card-b">
+            <p id="google-line" style="margin:0"></p>
+            <div class="actions" style="margin-top:12px">
+              <a class="btn primary sm" id="google-connect" href="/api/v1/console/google/start?connect=true">Connect Google</a>
+              <button class="btn sm hidden" id="google-disconnect" onclick="disconnectGoogle()">Disconnect</button>
+            </div>
+          </div>
+        </div>
+
         <div class="card" id="set-usage">
           <div class="card-h"><div><h2>Plan &amp; Monthly Usage</h2><p>Decision meter and subscription status.</p></div></div>
           <div class="card-b" id="usage-box">
@@ -1749,8 +1760,32 @@ const times = decisions.map(d => Date.parse(d.created_at)).filter(Number.isFinit
       ${pack.helps_with.length ? `<br>Helps with: ${pack.helps_with.map(esc).join(' · ')}` : ''}${pack.notes ? `<br>${esc(pack.notes)}` : ''}</div>`;
     $('pol-pack-note').classList.remove('hidden');
   }
+  async function showGoogle() {
+    try {
+      const g = await fetchJson('/api/v1/console/google');
+      $('set-google').classList.toggle('hidden', !g.can_connect);
+      if (!g.can_connect) return;
+      $('google-line').textContent = g.email ? `Connected to ${g.email}.` : 'Your account is not connected to Google yet.';
+      $('google-connect').textContent = g.email ? 'Use a different Google account' : 'Connect Google';
+      $('google-disconnect').classList.toggle('hidden', !g.can_disconnect);
+      const url = new URL(location.href);
+      if (url.searchParams.get('google') === 'connected') {
+        url.searchParams.delete('google');
+        history.replaceState(null, '', url);
+        if (g.email) toast('Google connected. You can use it next time you sign in.');
+      }
+    } catch { $('set-google').classList.add('hidden'); }
+  }
+  async function disconnectGoogle() {
+    try {
+      await fetchJson('/api/v1/console/google/disconnect', { method: 'POST' });
+      toast('Google disconnected. Use your password next time.');
+      showGoogle();
+    } catch (err) { showError(err.message); }
+  }
   async function loadSettings() {
     await userReady;
+    showGoogle();
     showPacks();
     showRetention();
     $('settings-auth-note').classList.toggle('hidden', !!consoleUser);
@@ -1934,7 +1969,7 @@ const times = decisions.map(d => Date.parse(d.created_at)).filter(Number.isFinit
     } catch (err) { showError(err.message); }
   }
 
-  Object.assign(window, { runLive, signQuorum, signOut, downloadReport, loadHistory, loadSettings, createInvite, revokeInvite, createApiKey, savePolicy, testArgRules, testPii, loadShadow, previewPolicy, previewDigest, checkGrounding, exportGrounding, runRedTeam, applyRedTeamFixes, downloadRedTeam });
+  Object.assign(window, { disconnectGoogle, runLive, signQuorum, signOut, downloadReport, loadHistory, loadSettings, createInvite, revokeInvite, createApiKey, savePolicy, testArgRules, testPii, loadShadow, previewPolicy, previewDigest, checkGrounding, exportGrounding, runRedTeam, applyRedTeamFixes, downloadRedTeam });
   userReady = loadConsoleUser();
   show(location.hash.slice(1) || 'overview');
   loadSetup();

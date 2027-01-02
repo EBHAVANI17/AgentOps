@@ -1692,6 +1692,45 @@ def console_create_invite(body: ConsoleCreateInviteRequest, request: Request) ->
     }
 
 
+class ConsoleMemberRoleRequest(BaseModel):
+    role: Literal["admin", "reviewer", "viewer"]
+
+
+def _team_call(fn: Any, *args: Any) -> dict[str, Any]:
+    try:
+        return fn(*args)
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@console_router.get("/members", summary="People in the signed-in tenant (admin)")
+def console_members(request: Request) -> dict[str, Any]:
+    username, tenant_id = _require_console_admin(request)
+    from app.security import team
+
+    return {"tenant_id": tenant_id, "you": username, "members": team.members(tenant_id)}
+
+
+@console_router.post("/members/{username}/role", summary="Change a team member's role (admin)")
+def console_member_role(username: str, body: ConsoleMemberRoleRequest, request: Request) -> dict[str, Any]:
+    _, tenant_id = _require_console_admin(request)
+    from app.security import team
+
+    return _team_call(team.set_role, tenant_id, username, body.role, current_operator_session(request))
+
+
+@console_router.post("/members/{username}/remove", summary="Remove a team member (admin)")
+def console_member_remove(username: str, request: Request) -> dict[str, Any]:
+    _, tenant_id = _require_console_admin(request)
+    from app.security import team
+
+    return _team_call(team.remove, tenant_id, username, current_operator_session(request))
+
+
 @console_router.post("/invites/{invite_id}/revoke", summary="Revoke an open invite")
 def console_revoke_invite(invite_id: str, request: Request) -> dict[str, Any]:
     _, tenant_id = _require_console_admin(request)

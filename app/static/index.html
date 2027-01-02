@@ -712,7 +712,7 @@ Standard shipping takes 3 to 7 days.</textarea>
       <div class="jump float" id="set-jump">
         <button type="button" data-jump="rt-card"><b>Red-team test</b><span>Attack your own rules safely</span></button>
         <button type="button" data-jump="set-policy"><b>Policy</b><span>What agents may and may not do</span></button>
-        <button type="button" data-jump="set-team"><b>Team</b><span>Invite people to review</span></button>
+        <button type="button" data-jump="set-team"><b>Team</b><span>Invite, change or remove people</span></button>
         <button type="button" data-jump="set-keys"><b>API keys</b><span>Connect an agent</span></button>
         <button type="button" data-jump="set-usage"><b>Usage</b><span>Your plan and monthly count</span></button>
       </div>
@@ -733,8 +733,10 @@ Standard shipping takes 3 to 7 days.</textarea>
       </div>
       <div class="grid g2">
         <div class="card" id="set-team">
-          <div class="card-h"><div><h2>Team &amp; User Invites</h2><p>Invite operators and reviewers into your tenant.</p></div></div>
+          <div class="card-h"><div><h2>Your team</h2><p>Who can sign in to this workspace. Changes work at once and go in the audit log.</p></div></div>
           <div class="card-b">
+            <div id="team-list" style="margin-bottom:18px"></div>
+            <h3 style="margin:0 0 10px;font-size:15px">Invite someone</h3>
             <div class="row2">
               <div><label for="inv-email">Email (optional)</label><input id="inv-email" placeholder="alice@company.com" /></div>
               <div><label for="inv-role">Role</label><select id="inv-role"><option value="reviewer">reviewer</option><option value="viewer">viewer</option><option value="admin">admin</option></select></div>
@@ -866,6 +868,17 @@ Standard shipping takes 3 to 7 days.</textarea>
             <button class="btn sm" style="margin-top:12px" onclick="testPii()">Test</button>
             <div id="pt-result" class="muted hidden" style="font-size:13px;margin-top:10px"></div>
           </div>
+        </div>
+
+        <div class="card hidden" id="set-password">
+          <div class="card-h"><div><h2>Change your password</h2><p>Signs you out everywhere else.</p></div></div>
+          <form class="card-b" id="pw-form" novalidate>
+            <input type="text" id="pw-user" autocomplete="username" class="hidden" aria-hidden="true" tabindex="-1" readonly />
+            <label for="pw-now">Current password</label><input id="pw-now" type="password" autocomplete="current-password" maxlength="256" />
+            <label for="pw-new">New password</label><input id="pw-new" type="password" autocomplete="new-password" maxlength="256" placeholder="At least 12 characters" />
+            <button class="btn primary sm" style="margin-top:12px" id="pw-save">Change password</button>
+            <div id="pw-msg" class="banner hidden" role="status" style="margin:12px 0 0"></div>
+          </form>
         </div>
 
         <div class="card hidden" id="set-google">
@@ -1489,6 +1502,8 @@ const times = decisions.map(d => Date.parse(d.created_at)).filter(Number.isFinit
       $('reviewer-box').classList.add('hidden');
       $('btn-sign-1').textContent = `Sign as ${me.username}`;
       $('btn-sign-2').classList.add('hidden');
+      $('set-password').classList.toggle('hidden', !me.can_change_password);
+      $('pw-user').value = me.username;
       if (me.role === 'viewer' && !me.demo) {
         document.body.classList.add('viewer');
         $('user-role').textContent = 'Viewer (read-only)';
@@ -1773,6 +1788,8 @@ const times = decisions.map(d => Date.parse(d.created_at)).filter(Number.isFinit
       $('google-line').textContent = g.email ? `Connected to ${g.email}.` : 'Your account is not connected to Google yet.';
       $('google-connect').textContent = g.email ? 'Use a different Google account' : 'Connect Google';
       $('google-disconnect').classList.toggle('hidden', !g.can_disconnect);
+      // Created with Google: there is no password to change.
+      if (g.email && !g.can_disconnect) $('set-password').classList.add('hidden');
       const url = new URL(location.href);
       if (url.searchParams.get('google') === 'connected') {
         url.searchParams.delete('google');
@@ -1791,6 +1808,7 @@ const times = decisions.map(d => Date.parse(d.created_at)).filter(Number.isFinit
   async function loadSettings() {
     await userReady;
     showGoogle();
+    loadTeam();
     showPacks();
     showRetention();
     $('settings-auth-note').classList.toggle('hidden', !!consoleUser);
@@ -1827,6 +1845,52 @@ const times = decisions.map(d => Date.parse(d.created_at)).filter(Number.isFinit
       $('inv-list').innerHTML = '<p class="muted" style="font-size:12.5px">Sign in as a tenant admin to manage invites.</p>';
     }
   }
+  async function loadTeam() {
+    const box = $('team-list');
+    try {
+      const d = await fetchJson('/api/v1/guard/console/members');
+      box.innerHTML = d.members.map(m => {
+        const you = m.username === d.you;
+        const fixed = you || !m.editable;
+        const note = you ? 'You' : !m.editable ? 'Set on the server' : `Joined ${new Date(m.since).toLocaleDateString()}`;
+        const acts = fixed ? `<span class="pill plain">${esc(m.role)}</span>`
+          : `<span style="display:flex;gap:8px;align-items:center"><select data-member-role="${esc(m.username)}" aria-label="Role of ${esc(m.username)}" style="width:auto;padding:6px 28px 6px 10px;font-size:13px">${
+              ['reviewer', 'viewer', 'admin'].map(r => `<option${r === m.role ? ' selected' : ''}>${r}</option>`).join('')}</select>
+             <button class="btn danger sm" data-member-remove="${esc(m.username)}">Remove</button></span>`;
+        return `<div class="req" style="padding:10px 0"><div class="req-top"><span><b>${esc(m.username)}</b><br /><span class="muted" style="font-size:12px">${esc(note)}</span></span>${acts}</div></div>`;
+      }).join('');
+    } catch { box.innerHTML = '<p class="muted" style="font-size:12.5px">Only an admin of a workspace can see and change the team.</p>'; }
+  }
+  $('team-list').addEventListener('change', async e => {
+    const name = e.target.dataset.memberRole;
+    if (!name) return;
+    try { await post(`/api/v1/guard/console/members/${encodeURIComponent(name)}/role`, { role: e.target.value }); toast(`${name} is now ${e.target.value}.`); }
+    catch (err) { showError(err.message); }
+    loadTeam();
+  });
+  $('team-list').addEventListener('click', async e => {
+    const b = e.target.closest('[data-member-remove]');
+    if (!b) return;
+    if (!b.dataset.sure) { b.dataset.sure = '1'; b.textContent = 'Yes, remove'; setTimeout(() => { delete b.dataset.sure; b.textContent = 'Remove'; }, 4000); return; }
+    const name = b.dataset.memberRemove;
+    try { await post(`/api/v1/guard/console/members/${encodeURIComponent(name)}/remove`, {}); toast(`${name} was removed and signed out.`); }
+    catch (err) { showError(err.message); }
+    loadTeam();
+  });
+  $('pw-form').addEventListener('submit', async e => {
+    e.preventDefault();
+    const say = (text, kind) => { $('pw-msg').textContent = text; $('pw-msg').className = `banner ${kind}`; };
+    const current = $('pw-now').value, next = $('pw-new').value;
+    if (!current) { say('Enter your current password.', 'err'); return; }
+    if (next.length < 12) { say('Use at least 12 characters for the new password.', 'err'); return; }
+    $('pw-save').disabled = true;
+    try {
+      await post('/api/v1/console/password', { current, new: next });
+      $('pw-now').value = $('pw-new').value = '';
+      say('Password changed. Other devices are signed out.', 'ok');
+    } catch (err) { say(err.message.replace(/^Request failed \(HTTP \d+\): /, ''), 'err'); }
+    $('pw-save').disabled = false;
+  });
   async function createInvite() {
     showError(null);
     try {

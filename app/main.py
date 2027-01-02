@@ -423,6 +423,34 @@ def _start_session(result: operator_auth.LoginResult, response: Response) -> dic
     }
 
 
+class ConsoleChangePasswordRequest(BaseModel):
+    current: str = Field(min_length=1, max_length=256)
+    new: str = Field(min_length=12, max_length=256)
+
+
+@app.post("/api/v1/console/password", tags=["Console Auth"], summary="Change my own password")
+def console_change_password(
+    body: ConsoleChangePasswordRequest, request: Request, response: Response
+) -> dict[str, Any]:
+    _require_console_enabled()
+    operator_auth.require_operator(request)
+    from app.security import team
+
+    session = operator_auth.current_operator_session(request)
+    try:
+        if session is None:
+            raise LookupError("Sign-in is off on this server.")
+        result = team.change_password(session, body.current, body.new, _client_ip(request))
+    except PermissionError as exc:
+        raise StarletteHTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc),
+            headers={"Retry-After": str(operator_auth.LOCKOUT_SECONDS)},
+        ) from exc
+    except (LookupError, ValueError) as exc:
+        raise StarletteHTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return _start_session(result, response)
+
+
 # ----------------------------------------------------------------- Google sign-in
 class GoogleJoinRequest(BaseModel):
     token: str = Field(min_length=8, max_length=256)
@@ -735,6 +763,7 @@ def console_me(request: Request) -> dict[str, Any]:
         "tenant_id": session.tenant_id if session else None,
         "role": session.role if session else None,
         "demo": bool(session and session.source == "demo"),
+        "can_change_password": bool(session and session.source == "db"),
         "accounts_configured": operator_auth.accounts_configured(),
     }
 

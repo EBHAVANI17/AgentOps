@@ -235,6 +235,7 @@ def issue_session(
 
 
 def _password_hash_for_session(data: dict) -> Optional[str]:
+    """For env and demo users. Database users are looked up in read_operator_session."""
     user = data.get("u") or ""
     source = str(data.get("src") or "env")
     if source == "demo":
@@ -242,10 +243,7 @@ def _password_hash_for_session(data: dict) -> Optional[str]:
 
         return demo.session_marker() if user == demo.DEMO_USER else None
     if source == "db":
-        from app.security.tenancy import lookup_operator
-
-        op = lookup_operator(user)
-        return op.password_hash if op is not None else None
+        return None
     return configured_users().get(user)
 
 
@@ -269,7 +267,12 @@ def read_operator_session(token: Optional[str]) -> Optional[OperatorSession]:
     except ValueError:
         return None
     user = data.get("u")
-    hashed = _password_hash_for_session(data)
+    op = None
+    if data.get("src") == "db":
+        from app.security.tenancy import lookup_operator
+
+        op = lookup_operator(str(user or ""))
+    hashed = op.password_hash if op is not None else _password_hash_for_session(data)
     if not user or not hashed or int(data.get("exp", 0)) < time.time():
         return None
     if not hmac.compare_digest(str(data.get("fp", "")), _fingerprint(hashed)):
@@ -277,6 +280,12 @@ def read_operator_session(token: Optional[str]) -> Optional[OperatorSession]:
     tenant_id = data.get("t")
     role = data.get("r")
     source = str(data.get("src") or "env")
+    if source == "db":
+        # The cookie's role and tenant are from sign-in time. Use today's, so removing someone
+        # or changing their role works on their next click.
+        if op is None or op.tenant_id != tenant_id:
+            return None
+        role = op.role
     if source == "env" and not tenant_id:
         from app.security.tenancy import env_user_tenant
 
@@ -389,6 +398,7 @@ def _same_origin(request: Request) -> bool:
 _VIEWER_POSTS = frozenset(
     {
         "/api/v1/console/google/disconnect",
+        "/api/v1/console/password",
         *(
             f"/api/v1/guard/console/{path}"
             for path in (

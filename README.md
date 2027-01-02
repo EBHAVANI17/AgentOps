@@ -97,6 +97,9 @@ DB operators from `create_tenant_user.py` do not need `AGENTOPS_DASHBOARD_USERS`
 
 - Sign-in sets an HttpOnly, SameSite=Strict session cookie (default 8 hours,
   `AGENTOPS_DASHBOARD_SESSION_HOURS`). Set `AGENTOPS_DASHBOARD_COOKIE_SECURE=true` behind HTTPS.
+- Settings > Your team (admins): see everyone, change a role, or remove someone. It works on their next
+  click and is written to the audit log (`team.role_changed`, `team.member_removed`). Nobody can change
+  their own access. Database users change their own password in Settings.
 - Roles: `admin` can do everything, `reviewer` can approve, reject and stop, `viewer` can only look
   (every write answers 403).
 - Changing a user's password, or removing the user, ends their sessions.

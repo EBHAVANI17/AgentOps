@@ -90,6 +90,7 @@ def test_login_sets_strict_httponly_cookie_and_unlocks_everything():
         "tenant_id": None,
         "role": None,
         "demo": False,
+        "can_change_password": False,
         "accounts_configured": True,
     }
     assert c.get("/evals").status_code == 200

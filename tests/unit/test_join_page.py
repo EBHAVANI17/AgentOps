@@ -103,10 +103,17 @@ def test_join_with_password_then_sign_in(client, db):  # noqa: F811
     assert _login(client, name).status_code == 200 and _me(client) == name
 
 
+def _as(monkeypatch, role):
+    """A signed-in database user without a database."""
+    from app.security import tenancy
+
+    op = tenancy.ConsoleOperator(uuid4(), "vi", "h", "t-v", role)
+    monkeypatch.setattr(tenancy, "lookup_operator", lambda name: op)
+
+
 def test_viewer_can_look_but_not_decide(client, monkeypatch):
     from app.security import operator_auth
 
-    monkeypatch.setattr(operator_auth, "_password_hash_for_session", lambda data: "h")
     routes = {
         "/api/v1/guard/console/runs/r1/plan/approve": {"approver_id": "vi"},
         "/api/v1/guard/console/runs/r1/stop": {"approver_id": "vi", "reason": "no"},
@@ -114,6 +121,7 @@ def test_viewer_can_look_but_not_decide(client, monkeypatch):
     }
 
     def codes(role):
+        _as(monkeypatch, role)
         token, _ = operator_auth.issue_session("vi", password_hash="h", tenant_id="t-v", role=role, source="db")
         client.cookies.set("agentops_session", token)
         assert client.get("/api/v1/console/me").json()["role"] == role
@@ -129,7 +137,7 @@ def test_every_console_write_refuses_a_viewer(client, monkeypatch):
     from app.main import app
     from app.security import operator_auth
 
-    monkeypatch.setattr(operator_auth, "_password_hash_for_session", lambda data: "h")
+    _as(monkeypatch, "viewer")
     token, _ = operator_auth.issue_session("vi", password_hash="h", tenant_id="t-v", role="viewer", source="db")
     client.cookies.set("agentops_session", token)
     writes = [

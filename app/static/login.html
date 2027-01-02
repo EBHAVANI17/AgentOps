@@ -159,6 +159,16 @@
           <p class="alt" style="margin-top:14px"><a href="#" id="forgot-link">Forgot password?</a></p>
         </form>
 
+        <form id="code-form" class="hidden" novalidate>
+          <h2 class="sub-h">Enter your code</h2>
+          <p class="lede" style="margin-bottom:14px">Open your authenticator app and type the 6-digit code for AgentOps. Lost your phone? Type one of your recovery codes instead.</p>
+          <label for="mfa-code">Code</label>
+          <input id="mfa-code" autocomplete="one-time-code" maxlength="32" spellcheck="false" autocapitalize="characters" placeholder="123 456" />
+          <button type="submit" class="btn primary block" id="mfa-submit" style="margin-top:18px">Continue</button>
+          <div id="mfa-msg" class="banner hidden" role="alert" style="margin:14px 0 0;white-space:normal"></div>
+          <p class="alt" style="margin-top:14px"><a href="#" class="back-to-login">← Back to sign in</a></p>
+        </form>
+
         <form id="forgot-form" class="hidden" novalidate>
           <h2 class="sub-h">Reset your password</h2>
           <p class="lede" style="margin-bottom:14px">Enter your username. If the account exists, we send a one-time link to the email address your administrator set up for it.</p>
@@ -280,13 +290,13 @@
 
       // Forgot password, and the reset link from the email (/login?reset=<token>).
       const $ = id => document.getElementById(id);
-      const forms = { login: form, forgot: $('forgot-form'), reset: $('reset-form') };
+      const forms = { login: form, code: $('code-form'), forgot: $('forgot-form'), reset: $('reset-form') };
       const showForm = name => {
         Object.entries(forms).forEach(([k, f]) => f.classList.toggle('hidden', k !== name));
         document.querySelector('.form-wrap > h1').style.display = name === 'login' ? '' : 'none';
         document.querySelector('.form-wrap > .lede').style.display = name === 'login' ? '' : 'none';
         ['demo-block', 'google-block', 'google-msg'].forEach(id => { $(id).style.display = name === 'login' ? '' : 'none'; });
-        (name === 'login' ? $('username') : name === 'forgot' ? $('fp-user') : $('np1')).focus();
+        (name === 'login' ? $('username') : name === 'code' ? $('mfa-code') : name === 'forgot' ? $('fp-user') : $('np1')).focus();
       };
       const say = (el, text, kind) => { el.textContent = text; el.className = `banner ${kind}`; };
       $('forgot-link').addEventListener('click', e => { e.preventDefault(); $('fp-user').value = $('username').value.trim(); showForm('forgot'); });
@@ -307,6 +317,23 @@
           say($('fp-msg'), 'If that account exists, a reset link is on its way. No email after a few minutes? Ask your AgentOps administrator to reset it for you.', 'ok');
         } catch (err) { say($('fp-msg'), `Couldn't send the request: ${err.message}`, 'err'); }
         $('fp-submit').disabled = false;
+      });
+      $('code-form').addEventListener('submit', async e => {
+        e.preventDefault();
+        const code = $('mfa-code').value.trim();
+        if (code.replace(/\s/g, '').length < 6) { say($('mfa-msg'), 'Type the 6 digits from your app.', 'err'); return; }
+        $('mfa-submit').disabled = true;
+        try {
+          const r = await fetch('/api/v1/console/mfa/verify', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin',
+            body: JSON.stringify({ code }),
+          });
+          if (r.ok) { location.replace(target); return; }
+          const why = await detailOf(r, `Sign-in failed (HTTP ${r.status}).`);
+          if (r.status === 401) { showForm('login'); showError(why); }
+          else { say($('mfa-msg'), why, 'err'); $('mfa-code').select(); }
+        } catch { say($('mfa-msg'), 'Could not reach the server.', 'err'); }
+        $('mfa-submit').disabled = false;
       });
       const resetToken = new URLSearchParams(location.search).get('reset');
       // Keep the one-time token out of the address bar, history and later referrers.
@@ -330,7 +357,7 @@
         } catch (err) { say($('np-msg'), err.message, 'err'); $('np-submit').disabled = false; }
       });
 
-      if (resetToken) showForm('reset'); else document.getElementById('username').focus();
+      if (resetToken) showForm('reset'); else if (new URLSearchParams(location.search).has('code')) showForm('code'); else document.getElementById('username').focus();
       form.addEventListener('submit', async event => {
         event.preventDefault();
         showError('');
@@ -343,7 +370,10 @@
             method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin',
             body: JSON.stringify({ username, password }),
           });
-          if (r.ok) { location.replace(target); return; }
+          if (r.ok) {
+            if ((await r.json()).mfa_required) { pw.value = ''; $('mfa-code').value = ''; $('mfa-msg').classList.add('hidden'); showForm('code'); return; }
+            location.replace(target); return;
+          }
           showError(await detailOf(r, `Sign-in failed (HTTP ${r.status}).`));
           pw.value = '';
         } catch {

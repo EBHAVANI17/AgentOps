@@ -100,6 +100,11 @@ DB operators from `create_tenant_user.py` do not need `AGENTOPS_DASHBOARD_USERS`
 - Settings > Your team (admins): see everyone, change a role, or remove someone. It works on their next
   click and is written to the audit log (`team.role_changed`, `team.member_removed`). Nobody can change
   their own access. Database users change their own password in Settings.
+- Two-step sign-in (Settings, database users; migration e2e5027): a 6-digit code from any authenticator
+  app after the password or Google. Ten recovery codes, each good once. It needs a fixed
+  `AGENTOPS_DASHBOARD_SESSION_SECRET`, which also encrypts the app secrets: if you change it, people
+  sign in with a recovery code and set it up again. No phone and no codes: an admin removes and
+  re-invites them. The team list shows who has it on.
 - Roles: `admin` can do everything, `reviewer` can approve, reject and stop, `viewer` can only look
   (every write answers 403).
 - Changing a user's password, or removing the user, ends their sessions.

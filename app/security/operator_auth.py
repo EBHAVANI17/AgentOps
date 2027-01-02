@@ -399,6 +399,7 @@ _VIEWER_POSTS = frozenset(
     {
         "/api/v1/console/google/disconnect",
         "/api/v1/console/password",
+        *(f"/api/v1/console/mfa/{step}" for step in ("setup", "enable", "disable")),
         *(
             f"/api/v1/guard/console/{path}"
             for path in (

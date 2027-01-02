@@ -400,7 +400,27 @@ def console_login(body: ConsoleLoginRequest, request: Request, response: Respons
         )
     if result.username is None or not result.password_hash:
         raise StarletteHTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Wrong username or password.")
-    return _start_session(result, response)
+    return _sign_in(result, response)
+
+
+def _sign_in(result: operator_auth.LoginResult, response: Response) -> dict[str, Any]:
+    """After the password or Google: a session, or the second step if this user has one."""
+    from app.security import mfa
+
+    try:
+        second_step = mfa.required(result)
+    except Exception as exc:  # noqa: BLE001 - if we can't tell, nobody gets in
+        logger.exception("Two-step check failed.")
+        raise StarletteHTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Sign-in isn't available right now. Try again soon."
+        ) from exc
+    if not second_step:
+        return _start_session(result, response)
+    response.set_cookie(
+        mfa.COOKIE, mfa.pending_cookie(result), max_age=mfa.PENDING_SECONDS, httponly=True,
+        samesite="strict", secure=operator_auth.cookie_secure(), path=mfa.COOKIE_PATH,
+    )
+    return {"mfa_required": True}
 
 
 def _start_session(result: operator_auth.LoginResult, response: Response) -> dict[str, Any]:
@@ -449,6 +469,92 @@ def console_change_password(
     except (LookupError, ValueError) as exc:
         raise StarletteHTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     return _start_session(result, response)
+
+
+# ----------------------------------------------------------------- two-step sign-in
+class MfaCodeRequest(BaseModel):
+    code: str = Field(min_length=6, max_length=32)
+
+
+class MfaSetupRequest(BaseModel):
+    password: str = Field(default="", max_length=256)
+
+
+def _mfa_call(fn: Any, *args: Any) -> Any:
+    from app.security import mfa
+
+    try:
+        return fn(*args)
+    except mfa.MfaLocked as exc:
+        raise StarletteHTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc),
+            headers={"Retry-After": str(operator_auth.LOCKOUT_SECONDS)},
+        ) from exc
+    except (LookupError, ValueError) as exc:
+        raise StarletteHTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+def _db_username(request: Request) -> str:
+    _require_console_enabled()
+    operator_auth.require_operator(request)
+    session = operator_auth.current_operator_session(request)
+    if session is None or session.source != "db":
+        raise StarletteHTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="Two-step sign-in is for accounts kept in the database."
+        )
+    return session.username
+
+
+@app.post("/api/v1/console/mfa/verify", tags=["Console Auth"], summary="Second step of signing in")
+def mfa_verify(body: MfaCodeRequest, request: Request, response: Response) -> dict[str, Any]:
+    _require_console_enabled()
+    if not operator_auth._same_origin(request):  # noqa: SLF001
+        raise StarletteHTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-site request refused.")
+    from app.security import mfa
+
+    try:
+        result = _mfa_call(mfa.finish_sign_in, request.cookies.get(mfa.COOKIE), body.code)
+    except StarletteHTTPException as exc:
+        if isinstance(exc.__cause__, LookupError):
+            raise StarletteHTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=exc.detail) from exc
+        raise
+    response.delete_cookie(mfa.COOKIE, path=mfa.COOKIE_PATH)
+    return _start_session(result, response)
+
+
+@app.get("/api/v1/console/mfa", tags=["Console Auth"], summary="My two-step sign-in")
+def mfa_state(request: Request) -> dict[str, Any]:
+    _require_console_enabled()
+    from app.security import mfa
+
+    session = operator_auth.current_operator_session(request)
+    if session is None or session.source != "db" or not mfa.available():
+        return {"available": False}
+    return {"available": True, "needs_password": mfa.needs_password(session.username), **mfa.state(session.username)}
+
+
+@app.post("/api/v1/console/mfa/setup", tags=["Console Auth"], summary="Start setting up an authenticator app")
+def mfa_setup(body: MfaSetupRequest, request: Request, response: Response) -> dict[str, str]:
+    from app.security import mfa
+
+    response.headers["Cache-Control"] = "no-store"
+    return _mfa_call(mfa.setup, _db_username(request), body.password, _client_ip(request))
+
+
+@app.post("/api/v1/console/mfa/enable", tags=["Console Auth"], summary="Turn on two-step sign-in")
+def mfa_enable(body: MfaCodeRequest, request: Request, response: Response) -> dict[str, Any]:
+    from app.security import mfa
+
+    response.headers["Cache-Control"] = "no-store"
+    return {"enabled": True, "recovery_codes": _mfa_call(mfa.enable, _db_username(request), body.code)}
+
+
+@app.post("/api/v1/console/mfa/disable", tags=["Console Auth"], summary="Turn off two-step sign-in")
+def mfa_disable(body: MfaCodeRequest, request: Request) -> dict[str, Any]:
+    from app.security import mfa
+
+    _mfa_call(mfa.disable, _db_username(request), body.code)
+    return {"enabled": False}
 
 
 # ----------------------------------------------------------------- Google sign-in
@@ -595,8 +701,12 @@ def google_callback(request: Request, code: str = "", state: str = "", error: st
         )
         _google_cookie(page, google_login.PENDING_COOKIE, pending, google_login.PENDING_SECONDS, "strict")
         return page
-    page = _continue_to(saved["next"] if saved["next"] in _CONSOLE_PAGES else "/")
-    _start_session(result, page)
+    target = saved["next"] if saved["next"] in _CONSOLE_PAGES else "/"
+    page = _continue_to(target)
+    if _sign_in(result, page).get("mfa_required"):
+        # Same cookies, but on to the code instead of the console.
+        second = _continue_to(f"/login?code=1&next={target}")
+        page.body, page.headers["content-length"] = second.body, second.headers["content-length"]
     logger.info("Google sign-in for %r.", result.username)
     return page
 

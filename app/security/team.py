@@ -26,9 +26,10 @@ def members(tenant_id: str) -> list[dict[str, Any]]:
         rows = conn.execute(
             sa.text(
                 """
-                SELECT u.username, m.role, m.created_at
+                SELECT u.username, m.role, m.created_at, f.confirmed_at IS NOT NULL AS two_step
                 FROM public.tenant_memberships m
                 JOIN public.console_users u ON u.user_id = m.user_id
+                LEFT JOIN public.console_mfa f ON f.user_id = u.user_id
                 WHERE m.tenant_id = :t
                 ORDER BY m.created_at, u.username
                 """
@@ -36,14 +37,15 @@ def members(tenant_id: str) -> list[dict[str, Any]]:
             {"t": tenant_id},
         ).mappings().all()
     out = [
-        {"username": r["username"], "role": r["role"], "since": r["created_at"].isoformat(), "editable": True}
+        {"username": r["username"], "role": r["role"], "since": r["created_at"].isoformat(),
+         "two_step": r["two_step"], "editable": True}
         for r in rows
     ]
     # Accounts from AGENTOPS_DASHBOARD_USERS: shown so nobody is hidden, changed only on the server.
     taken = {m["username"] for m in out}
     for name in operator_auth.configured_users():
         if env_user_tenant(name) == tenant_id and name not in taken:
-            out.insert(0, {"username": name, "role": "admin", "since": None, "editable": False})
+            out.insert(0, {"username": name, "role": "admin", "since": None, "two_step": False, "editable": False})
     return out
 
 

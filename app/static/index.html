@@ -881,6 +881,36 @@ Standard shipping takes 3 to 7 days.</textarea>
           </form>
         </div>
 
+        <div class="card hidden" id="set-mfa">
+          <div class="card-h"><div><h2>Two-step sign-in</h2><p>Also ask for a 6-digit code from your phone, so a stolen password isn't enough.</p></div></div>
+          <div class="card-b">
+            <p id="mfa-line" style="margin:0 0 12px"></p>
+            <form id="mfa-start" class="hidden" novalidate>
+              <div id="mfa-pw-box"><label for="mfa-pw">Your password</label><input id="mfa-pw" type="password" autocomplete="current-password" maxlength="256" /></div>
+              <button class="btn primary sm" style="margin-top:12px">Set up</button>
+            </form>
+            <form id="mfa-confirm" class="hidden" novalidate>
+              <p style="margin:0 0 10px"><b>1.</b> Scan this with a free app such as Google Authenticator.</p>
+              <img id="mfa-qr" alt="QR code for your authenticator app" width="200" height="200" style="border:1px solid var(--line);border-radius:12px;background:#fff" />
+              <p class="muted" style="font-size:12.5px;margin:8px 0 14px">Can't scan? Type this key in the app: <code id="mfa-secret" style="word-break:break-word"></code></p>
+              <label for="mfa-first"><b>2.</b> Type the 6-digit code it shows</label>
+              <input id="mfa-first" inputmode="numeric" autocomplete="one-time-code" maxlength="10" placeholder="123 456" />
+              <button class="btn primary sm" style="margin-top:12px">Turn on</button>
+            </form>
+            <div id="mfa-codes" class="hidden">
+              <p style="margin:0 0 8px"><b>Save these recovery codes now.</b> If you lose your phone, each one lets you in once. They won't be shown again.</p>
+              <pre id="mfa-list" style="margin:0 0 10px;columns:2"></pre>
+              <div class="actions"><button type="button" class="btn sm" id="mfa-save">Download</button><button type="button" class="btn primary sm" id="mfa-done">I've saved them</button></div>
+            </div>
+            <form id="mfa-off" class="hidden" novalidate>
+              <label for="mfa-off-code">To turn it off, type a code from your app</label>
+              <input id="mfa-off-code" autocomplete="one-time-code" maxlength="32" placeholder="123 456" />
+              <button class="btn danger sm" style="margin-top:12px">Turn off</button>
+            </form>
+            <div id="mfa-note" class="banner err hidden" role="alert" style="margin:12px 0 0"></div>
+          </div>
+        </div>
+
         <div class="card hidden" id="set-google">
           <div class="card-h"><div><h2>Google sign-in</h2><p>Sign in with one click instead of typing your password.</p></div></div>
           <div class="card-b">
@@ -1808,6 +1838,7 @@ const times = decisions.map(d => Date.parse(d.created_at)).filter(Number.isFinit
   async function loadSettings() {
     await userReady;
     showGoogle();
+    loadMfa();
     loadTeam();
     showPacks();
     showRetention();
@@ -1853,11 +1884,12 @@ const times = decisions.map(d => Date.parse(d.created_at)).filter(Number.isFinit
         const you = m.username === d.you;
         const fixed = you || !m.editable;
         const note = you ? 'You' : !m.editable ? 'Set on the server' : `Joined ${new Date(m.since).toLocaleDateString()}`;
+        const two = m.two_step ? ' <span class="pill PASSED">2-step on</span>' : '';
         const acts = fixed ? `<span class="pill plain">${esc(m.role)}</span>`
           : `<span style="display:flex;gap:8px;align-items:center"><select data-member-role="${esc(m.username)}" aria-label="Role of ${esc(m.username)}" style="width:auto;padding:6px 28px 6px 10px;font-size:13px">${
               ['reviewer', 'viewer', 'admin'].map(r => `<option${r === m.role ? ' selected' : ''}>${r}</option>`).join('')}</select>
              <button class="btn danger sm" data-member-remove="${esc(m.username)}">Remove</button></span>`;
-        return `<div class="req" style="padding:10px 0"><div class="req-top"><span><b>${esc(m.username)}</b><br /><span class="muted" style="font-size:12px">${esc(note)}</span></span>${acts}</div></div>`;
+        return `<div class="req" style="padding:10px 0"><div class="req-top"><span><b>${esc(m.username)}</b>${two}<br /><span class="muted" style="font-size:12px">${esc(note)}</span></span>${acts}</div></div>`;
       }).join('');
     } catch { box.innerHTML = '<p class="muted" style="font-size:12.5px">Only an admin of a workspace can see and change the team.</p>'; }
   }
@@ -1890,6 +1922,51 @@ const times = decisions.map(d => Date.parse(d.created_at)).filter(Number.isFinit
       say('Password changed. Other devices are signed out.', 'ok');
     } catch (err) { say(err.message.replace(/^Request failed \(HTTP \d+\): /, ''), 'err'); }
     $('pw-save').disabled = false;
+  });
+  const mfaParts = ['mfa-start', 'mfa-confirm', 'mfa-codes', 'mfa-off'];
+  const mfaShow = part => { mfaParts.forEach(id => $(id).classList.toggle('hidden', id !== part)); $('mfa-note').classList.add('hidden'); };
+  const mfaPost = async (step, body) => {
+    try { return await post(`/api/v1/console/mfa/${step}`, body); }
+    catch (err) { $('mfa-note').textContent = err.message.replace(/^Request failed \(HTTP \d+\): /, '').split('\n')[0]; $('mfa-note').classList.remove('hidden'); return null; }
+  };
+  async function loadMfa() {
+    if (!$('mfa-codes').classList.contains('hidden')) return;  // don't hide codes that aren't saved yet
+    try {
+      const m = await fetchJson('/api/v1/console/mfa');
+      $('set-mfa').classList.toggle('hidden', !m.available);
+      if (!m.available) return;
+      $('mfa-pw-box').classList.toggle('hidden', !m.needs_password);
+      $('mfa-line').textContent = m.enabled ? `On. ${m.recovery_left} recovery codes left.` : 'Off. Free, and takes about a minute.';
+      mfaShow(m.enabled ? 'mfa-off' : 'mfa-start');
+    } catch { $('set-mfa').classList.add('hidden'); }
+  }
+  $('mfa-start').addEventListener('submit', async e => {
+    e.preventDefault();
+    const d = await mfaPost('setup', { password: $('mfa-pw').value });
+    if (!d) return;
+    $('mfa-pw').value = $('mfa-first').value = '';
+    $('mfa-qr').src = d.qr; $('mfa-secret').textContent = d.secret;
+    mfaShow('mfa-confirm'); $('mfa-first').focus();
+  });
+  $('mfa-confirm').addEventListener('submit', async e => {
+    e.preventDefault();
+    const d = await mfaPost('enable', { code: $('mfa-first').value });
+    if (!d) return;
+    $('mfa-qr').removeAttribute('src'); $('mfa-secret').textContent = '';
+    $('mfa-list').textContent = d.recovery_codes.join('\n');
+    $('mfa-line').textContent = 'Two-step sign-in is on.';
+    mfaShow('mfa-codes'); loadTeam();
+  });
+  $('mfa-save').addEventListener('click', () => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([`AgentOps recovery codes for ${consoleUser}. Each works once.\n\n${$('mfa-list').textContent}\n`], { type: 'text/plain' }));
+    a.download = 'agentops-recovery-codes.txt'; a.click(); URL.revokeObjectURL(a.href);
+  });
+  $('mfa-done').addEventListener('click', () => { $('mfa-list').textContent = ''; mfaShow('mfa-off'); loadMfa(); });
+  $('mfa-off').addEventListener('submit', async e => {
+    e.preventDefault();
+    if (!await mfaPost('disable', { code: $('mfa-off-code').value })) return;
+    $('mfa-off-code').value = ''; toast('Two-step sign-in is off.'); loadMfa(); loadTeam();
   });
   async function createInvite() {
     showError(null);

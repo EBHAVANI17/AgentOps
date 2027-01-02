@@ -67,7 +67,7 @@ def server_checks(request: Request) -> list[dict[str, Any]]:
         _item("cookies", "Secure session cookies", cookie_secure() or not https,
               "Set AGENTOPS_DASHBOARD_COOKIE_SECURE=true on HTTPS. It also turns on HSTS.",
               severity="important"),
-        _item("public_url", "Links in emails point at your site", bool(os.getenv("AGENTOPS_PUBLIC_URL", "").strip()),
+        _item("public_url", "Links in emails point at your site", bool((os.getenv("AGENTOPS_PUBLIC_URL") or os.getenv("RENDER_EXTERNAL_URL") or "").strip()),
               "Set AGENTOPS_PUBLIC_URL to this site's address (https://…)."),
         _item("alerts", "Reviewers hear about waiting actions", alerts,
               "Connect Slack, or set AGENTOPS_APPROVAL_EMAILS or AGENTOPS_APPROVAL_WEBHOOK_URL."),

@@ -235,6 +235,17 @@ def serve_signup(request: Request) -> Response:
     return HTMLResponse(content=_static_html("signup.html"), headers=_NO_STORE)
 
 
+@app.get("/join", response_class=HTMLResponse, include_in_schema=False)
+def serve_join() -> HTMLResponse:
+    """Where an invited person picks their sign-in. The token is after '#', so we never see it here."""
+    _require_console_enabled()
+    return HTMLResponse(content=_static_html("join.html"), headers={**_NO_STORE, "Referrer-Policy": "no-referrer"})
+
+
+class ConsoleInvitePreviewRequest(BaseModel):
+    token: str = Field(min_length=1, max_length=256)
+
+
 class ConsoleLoginRequest(BaseModel):
     username: str = Field(min_length=1, max_length=64)
     password: str = Field(min_length=1, max_length=256)
@@ -301,6 +312,11 @@ def console_invite_preview(token: str = "") -> dict[str, Any]:
         return preview_invite(token)
     except LookupError as exc:
         raise StarletteHTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@app.post("/api/v1/console/invites/preview", tags=["Console Auth"], summary="Preview an invite, token in the body")
+def console_invite_preview_post(body: ConsoleInvitePreviewRequest) -> dict[str, Any]:
+    return console_invite_preview(body.token)
 
 
 @app.post("/api/v1/console/invites/accept", tags=["Console Auth"], summary="Accept an invite and create a console user")
@@ -384,9 +400,13 @@ def console_login(body: ConsoleLoginRequest, request: Request, response: Respons
         )
     if result.username is None or not result.password_hash:
         raise StarletteHTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Wrong username or password.")
+    return _start_session(result, response)
+
+
+def _start_session(result: operator_auth.LoginResult, response: Response) -> dict[str, Any]:
     token, max_age = operator_auth.issue_session(
-        result.username,
-        password_hash=result.password_hash,
+        result.username or "",
+        password_hash=result.password_hash or "",
         tenant_id=result.tenant_id,
         role=result.role,
         source=result.source,
@@ -401,6 +421,212 @@ def console_login(body: ConsoleLoginRequest, request: Request, response: Respons
         "tenant_id": result.tenant_id,
         "role": result.role,
     }
+
+
+# ----------------------------------------------------------------- Google sign-in
+class GoogleJoinRequest(BaseModel):
+    token: str = Field(min_length=8, max_length=256)
+
+
+class GoogleSignupRequest(BaseModel):
+    company_name: str = Field(min_length=2, max_length=200)
+
+
+def _require_google() -> None:
+    _require_console_enabled()
+    from app.security import google_login
+
+    if not google_login.enabled():
+        raise StarletteHTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Google sign-in is off.")
+
+
+def _google_cookie(response: Response, name: str, value: str, seconds: int, samesite: Any) -> None:
+    from app.security import google_login
+
+    response.set_cookie(
+        name, value, max_age=seconds, httponly=True, samesite=samesite,
+        secure=operator_auth.cookie_secure(), path=google_login.COOKIE_PATH,
+    )
+
+
+def _continue_to(path: str) -> HTMLResponse:
+    """A small page of ours that moves on to `path` (always one of our own fixed paths).
+
+    Not a redirect: coming back from Google, a redirect still counts as cross-site and the
+    browser would hold back the SameSite=Strict session cookie."""
+    from app.security import google_login
+
+    page = HTMLResponse(
+        f'<!doctype html><html lang="en"><meta charset="utf-8"><meta http-equiv="refresh" content="0;url={path}">'
+        f'<title>Signing in</title><p style="font-family:sans-serif">Signing in. <a href="{path}">Continue</a></p></html>',
+        headers={**_NO_STORE, "Referrer-Policy": "no-referrer"},
+    )
+    page.delete_cookie(google_login.STATE_COOKIE, path=google_login.COOKIE_PATH)
+    return page
+
+
+@app.get("/api/v1/console/google", tags=["Console Auth"], summary="Whether Google sign-in is on, and connected")
+def google_status(request: Request) -> dict[str, Any]:
+    _require_console_enabled()
+    from app.security import google_login
+
+    out: dict[str, Any] = {"enabled": google_login.enabled()}
+    session = operator_auth.current_operator_session(request)
+    if out["enabled"] and session and session.source == "db":
+        out["can_connect"] = True
+        found = google_login.linked(session.username)
+        out["email"] = found["email"] if found else None
+        out["can_disconnect"] = bool(found and not found["created_account"])
+    return out
+
+
+@app.get("/api/v1/console/google/start", include_in_schema=False)
+def google_start(request: Request, next: str = "/", connect: bool = False) -> Response:
+    _require_google()
+    from app import shared_state
+    from app.security import google_login
+
+    allowed, _ = shared_state.throttle(f"google-login:{_client_ip(request)}", 30, 600)
+    if not allowed:
+        return RedirectResponse("/login?google=busy", status_code=status.HTTP_303_SEE_OTHER, headers=_NO_STORE)
+    link_user = None
+    if connect:
+        # The Strict session cookie is not sent from other sites, so only our own page gets past this.
+        session = operator_auth.current_operator_session(request)
+        if session is None or session.source != "db":
+            return RedirectResponse("/login", status_code=status.HTTP_303_SEE_OTHER, headers=_NO_STORE)
+        link_user = session.username
+    url, cookie = google_login.begin(next_path=next if next in _CONSOLE_PAGES else "/", link_user=link_user)
+    response = RedirectResponse(url, status_code=status.HTTP_303_SEE_OTHER, headers=_NO_STORE)
+    # Lax: the browser must send it back when Google returns the person to us.
+    _google_cookie(response, google_login.STATE_COOKIE, cookie, google_login.STATE_SECONDS, "lax")
+    return response
+
+
+@app.post("/api/v1/console/google/join", tags=["Console Auth"], summary="Accept a team invite with Google")
+def google_join(body: GoogleJoinRequest, request: Request, response: Response) -> dict[str, Any]:
+    """Returns the Google address to open. A POST so the invite token never appears in a URL we log."""
+    _require_google()
+    from app import shared_state
+    from app.security import google_login
+    from app.security.invites import preview_invite
+
+    if not operator_auth._same_origin(request):  # noqa: SLF001
+        raise StarletteHTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-site request refused.")
+    allowed, retry = shared_state.throttle(f"google-login:{_client_ip(request)}", 30, 600)
+    if not allowed:
+        raise StarletteHTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Too many tries. Wait a few minutes.",
+            headers={"Retry-After": str(retry)},
+        )
+    try:
+        preview_invite(body.token)
+    except LookupError as exc:
+        raise StarletteHTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    url, cookie = google_login.begin(next_path="/", invite=body.token.strip())
+    _google_cookie(response, google_login.STATE_COOKIE, cookie, google_login.STATE_SECONDS, "lax")
+    return {"url": url}
+
+
+@app.get("/api/v1/console/google/callback", include_in_schema=False)
+def google_callback(request: Request, code: str = "", state: str = "", error: str = "") -> Response:
+    _require_google()
+    from app.security import google_login
+    from app.security.signup import signup_enabled
+
+    try:
+        if error:
+            raise google_login.GoogleLoginError("cancelled" if error == "access_denied" else "failed", error[:60])
+        identity, saved = google_login.finish(
+            code=code, state=state, cookie=request.cookies.get(google_login.STATE_COOKIE)
+        )
+        if saved.get("link"):
+            try:
+                google_login.link(saved["link"], identity)
+            except ValueError as exc:
+                raise google_login.GoogleLoginError("taken", str(exc)) from exc
+            return _continue_to("/?google=connected#settings")
+        if saved.get("invite"):
+            try:
+                result = google_login.join(saved["invite"], identity)
+            except ValueError as exc:
+                raise google_login.GoogleLoginError("has_account", str(exc)) from exc
+            except LookupError as exc:
+                raise google_login.GoogleLoginError("invite", str(exc)) from exc
+        else:
+            result = google_login.resolve(identity)
+        if result is None and not signup_enabled():
+            raise google_login.GoogleLoginError("no_account", "no account for this Google account")
+    except google_login.GoogleLoginError as exc:
+        logger.warning("Google sign-in refused (%s): %r", exc.code, str(exc))
+        return _continue_to(f"/login?google={exc.code}")
+    if result is None:
+        page = _continue_to("/signup?google=1")
+        pending = google_login.seal(
+            "pending", {"sub": identity.subject, "email": identity.email}, google_login.PENDING_SECONDS
+        )
+        _google_cookie(page, google_login.PENDING_COOKIE, pending, google_login.PENDING_SECONDS, "strict")
+        return page
+    page = _continue_to(saved["next"] if saved["next"] in _CONSOLE_PAGES else "/")
+    _start_session(result, page)
+    logger.info("Google sign-in for %r.", result.username)
+    return page
+
+
+@app.get("/api/v1/console/google/pending", include_in_schema=False)
+def google_pending(request: Request) -> dict[str, Any]:
+    """The Google account waiting for a workspace name (from this browser's signed cookie)."""
+    _require_google()
+    from app.security import google_login
+
+    data = google_login.unseal("pending", request.cookies.get(google_login.PENDING_COOKIE))
+    return {"email": data["email"] if data else None}
+
+
+@app.post("/api/v1/console/google/signup", tags=["Console Auth"], summary="Create a workspace with a Google account")
+def google_signup(body: GoogleSignupRequest, request: Request, response: Response) -> dict[str, Any]:
+    _require_google()
+    from app import shared_state
+    from app.security import google_login
+
+    if not operator_auth._same_origin(request):  # noqa: SLF001
+        raise StarletteHTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-site request refused.")
+    data = google_login.unseal("pending", request.cookies.get(google_login.PENDING_COOKIE))
+    if data is None:
+        raise StarletteHTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="That took too long. Continue with Google again."
+        )
+    allowed, retry = shared_state.throttle(f"google-signup:{_client_ip(request)}", 10, 3600)
+    if not allowed:
+        raise StarletteHTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Too many sign-ups from here. Try again later.",
+            headers={"Retry-After": str(retry)},
+        )
+    try:
+        result = google_login.register(subject=data["sub"], email=data["email"], company_name=body.company_name)
+    except PermissionError as exc:
+        raise StarletteHTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise StarletteHTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    response.delete_cookie(google_login.PENDING_COOKIE, path=google_login.COOKIE_PATH)
+    return _start_session(result, response)
+
+
+@app.post("/api/v1/console/google/disconnect", tags=["Console Auth"], summary="Disconnect Google from my account")
+def google_disconnect(request: Request) -> dict[str, Any]:
+    _require_google()
+    from app.security import google_login
+
+    operator_auth.require_operator(request)
+    session = operator_auth.current_operator_session(request)
+    if session is None or session.source != "db":
+        raise StarletteHTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Nothing to disconnect.")
+    if not google_login.unlink(session.username):
+        raise StarletteHTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This account was created with Google, so Google is its way in.",
+        )
+    return {"status": "disconnected"}
 
 
 @app.post("/api/v1/public/try", tags=["Public"], summary="Try AgentOps' checks on sample input (nothing stored)")

@@ -73,4 +73,6 @@ def send_email(
 
 
 def public_base_url() -> str:
-    return os.getenv("AGENTOPS_PUBLIC_URL", "http://127.0.0.1:8010").rstrip("/")
+    # Render supplies RENDER_EXTERNAL_URL itself. An empty setting counts as unset.
+    value = os.getenv("AGENTOPS_PUBLIC_URL", "").strip() or os.getenv("RENDER_EXTERNAL_URL", "").strip()
+    return (value or "http://127.0.0.1:8010").rstrip("/")

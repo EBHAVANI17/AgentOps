@@ -30,6 +30,14 @@ services:
       # Action grants (python scripts/generate_grant_key.py). Without it, grants answer 503.
       - key: AGENTOPS_GRANT_SIGNING_KEY
         sync: false
+      # "Continue with Google" (optional, free). See README "Sign in with Google".
+      - key: AGENTOPS_GOOGLE_CLIENT_ID
+        sync: false
+      - key: AGENTOPS_GOOGLE_CLIENT_SECRET
+        sync: false
+      # me@gmail.com=alice (an account in AGENTOPS_DASHBOARD_USERS)
+      - key: AGENTOPS_GOOGLE_USERS
+        sync: false
       # Slack approvals (optional). See README "Slack approvals".
       - key: AGENTOPS_SLACK_BOT_TOKEN
         sync: false

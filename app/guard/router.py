@@ -1664,7 +1664,7 @@ def console_list_invites(
 @console_router.post("/invites", summary="Create a tenant invite (admin; token shown once)")
 def console_create_invite(body: ConsoleCreateInviteRequest, request: Request) -> dict[str, Any]:
     username, tenant_id = _require_console_admin(request)
-    from app.security.invites import create_invite
+    from app.security.invites import create_invite, join_path
 
     try:
         inv = create_invite(
@@ -1687,6 +1687,7 @@ def console_create_invite(body: ConsoleCreateInviteRequest, request: Request) ->
         "email": inv.email,
         "expires_at": inv.expires_at.isoformat(),
         "token": inv.token,
+        "join_path": join_path(inv.token),
         "note": "Store this token now; it is not shown again.",
     }
 

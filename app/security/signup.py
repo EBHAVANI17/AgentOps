@@ -5,15 +5,16 @@ from __future__ import annotations
 import logging
 import os
 import re
+import secrets
 from typing import Any, Optional
 
 from app.security.operator_auth import MIN_PASSWORD_LENGTH, hash_password
 from app.security.tenancy import (
     _valid_tenant,
     _valid_username,
-    ensure_tenant,
-    lookup_operator,
-    upsert_console_user,
+    create_tenant,
+    insert_console_user,
+    owner_transaction,
 )
 
 logger = logging.getLogger("agentops.security.signup")
@@ -38,21 +39,9 @@ def _slug_tenant(name: str) -> str:
     return f"tenant-{base}"[:128]
 
 
-def _tenant_exists(tenant_id: str) -> bool:
-    import sqlalchemy as sa
-
-    from app.db.config import create_migrator_engine
-
-    engine = create_migrator_engine()
-    from app.db.session import set_owner_role
-
-    with engine.begin() as conn:
-        set_owner_role(conn)
-        row = conn.execute(
-            sa.text("SELECT 1 FROM public.tenants WHERE tenant_id = :t"),
-            {"t": tenant_id},
-        ).scalar()
-    return row is not None
+def new_workspace_id(company_name: str) -> str:
+    """An id from the company name, with a random end so two companies can share a name."""
+    return f"{_slug_tenant(company_name)[:120]}-{secrets.token_hex(3)}"
 
 
 def register(
@@ -72,21 +61,17 @@ def register(
     if len(display) < 2:
         raise ValueError("company_name must be at least 2 characters.")
 
-    if lookup_operator(name) is not None:
-        raise ValueError("That username is already taken.")
-
     tid = _valid_tenant(tenant_id) if tenant_id and tenant_id.strip() else _slug_tenant(display)
-    if _tenant_exists(tid):
-        raise ValueError("That tenant id is already taken.")
-
-    ensure_tenant(tid, display)
     hashed = hash_password(password)
-    op = upsert_console_user(name, hashed, tenant_id=tid, role="admin", tenant_name=display)
-    logger.info("public sign-up: user=%s tenant=%s", op.username, op.tenant_id)
+    with owner_transaction() as conn:
+        create_tenant(conn, tid, display)
+        if insert_console_user(conn, name, hashed, tenant_id=tid, role="admin") is None:
+            raise ValueError("That username is already taken.")
+    logger.info("public sign-up: user=%s tenant=%s", name, tid)
     return {
-        "username": op.username,
-        "tenant_id": op.tenant_id,
-        "role": op.role,
+        "username": name,
+        "tenant_id": tid,
+        "role": "admin",
         "company_name": display,
         "status": "created",
     }

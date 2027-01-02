@@ -23,6 +23,9 @@
     .form-wrap h1 { font-size: 30px; letter-spacing: -.03em; margin: 0 0 8px; }
     .lede { color: var(--muted); margin: 0 0 26px; font-size: 14.5px; line-height: 1.55; }
 
+    .g-btn { display: flex; align-items: center; justify-content: center; gap: 12px; width: 100%; padding: 11px 16px; border-radius: 12px;
+      background: #fff; border: 1px solid var(--line-2, #c9d8ea); color: #1f1f1f; font-size: 15px; font-weight: 600; text-decoration: none; }
+    .g-btn:hover { border-color: var(--blue); background: #f7fbff; color: #1f1f1f; text-decoration: none; }
     .demo-btn { display: flex; align-items: center; gap: 14px; width: 100%; text-align: left; cursor: pointer;
                 padding: 14px 16px; border-radius: 14px; border: 1px solid #bfdbfe; color: var(--ink);
                 background: linear-gradient(135deg, #f5f9ff 0%, #eaf3ff 100%); font: inherit;
@@ -137,6 +140,12 @@
           <div class="or">or sign in</div>
         </div>
 
+        <div id="google-block" class="hidden">
+          <a class="g-btn" id="g-btn" href="/api/v1/console/google/start"><svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg><span>Continue with Google</span></a>
+          <div class="or">or use your password</div>
+        </div>
+        <div id="google-msg" class="banner err hidden" role="alert" style="margin:0 0 16px;white-space:normal"></div>
+
         <form id="login-form" novalidate>
           <label for="username">Username</label>
           <input id="username" name="username" autocomplete="username" required maxlength="64" placeholder="you@company" />
@@ -219,6 +228,29 @@
       fetch('/api/v1/console/signup/enabled').then(r => r.json()).then(d => {
         if (d.enabled) document.getElementById('reg-line').classList.remove('hidden');
       }).catch(() => {});
+      fetch('/api/v1/console/google').then(r => r.json()).then(d => {
+        if (!d.enabled) return;
+        document.getElementById('g-btn').href = `/api/v1/console/google/start?next=${encodeURIComponent(target)}`;
+        document.getElementById('google-block').classList.remove('hidden');
+      }).catch(() => {});
+      const googleProblems = {
+        cancelled: 'Google sign-in was cancelled.',
+        expired: 'That Google sign-in took too long or was opened in another browser. Try again.',
+        unverified: 'Google has not verified the email on that account yet. Verify it with Google, then try again.',
+        no_account: 'No AgentOps account is connected to that Google account. Sign in with your password, then connect Google in Settings, or ask your administrator.',
+        taken: 'That Google account is already connected to a different AgentOps account.',
+        has_account: 'That Google account already has an AgentOps account, so it can\'t accept an invite. Join with a different Google account or a password.',
+        invite: 'That invite was already used, was cancelled, or has expired. Ask for a new one.',
+        busy: 'Too many tries. Wait a few minutes and try again.',
+        failed: 'Google sign-in did not work. Try again, or use your password.',
+      };
+      const googleProblem = new URLSearchParams(location.search).get('google');
+      if (googleProblem) {
+        const box = document.getElementById('google-msg');
+        box.textContent = Object.hasOwn(googleProblems, googleProblem) ? googleProblems[googleProblem] : googleProblems.failed;
+        box.classList.remove('hidden');
+        history.replaceState(null, '', '/login');
+      }
       fetch('/api/v1/console/demo').then(r => r.json()).then(d => {
         if (d.enabled) document.getElementById('demo-block').classList.remove('hidden');
       }).catch(() => {});
@@ -253,7 +285,7 @@
         Object.entries(forms).forEach(([k, f]) => f.classList.toggle('hidden', k !== name));
         document.querySelector('.form-wrap > h1').style.display = name === 'login' ? '' : 'none';
         document.querySelector('.form-wrap > .lede').style.display = name === 'login' ? '' : 'none';
-        $('demo-block').style.display = name === 'login' ? '' : 'none';
+        ['demo-block', 'google-block', 'google-msg'].forEach(id => { $(id).style.display = name === 'login' ? '' : 'none'; });
         (name === 'login' ? $('username') : name === 'forgot' ? $('fp-user') : $('np1')).focus();
       };
       const say = (el, text, kind) => { el.textContent = text; el.className = `banner ${kind}`; };
